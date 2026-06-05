@@ -163,7 +163,7 @@ uuid = { version = "1.11", features = ["v4", "v7", "serde"] }
 # 36+ required: RUSTSEC-2025-0046, -2025-0118, -2026-0020, -2026-0021,
 # -2026-0085, -2026-0086, -2026-0087. Pinning exact per ADR-0003.
 wasmtime = { version = "36.0.7", features = ["component-model", "async"] }
-wasmtime-wasi = "36.0.7"
+wasmtime-wasi = "45.0.1"
 wit-bindgen = "0.36"
 
 # --- cli ---
