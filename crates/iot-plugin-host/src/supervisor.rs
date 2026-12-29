@@ -33,7 +33,7 @@ pub const DLQ_MARKER_FILENAME: &str = ".dead-lettered";
 /// Default policy numbers. Callers can construct a `CrashTracker` with
 /// bespoke values (e.g. tests), but `CrashTracker::default` lines up
 /// with the M2-PLAN W4 contract.
-pub const DEFAULT_WINDOW: Duration = Duration::from_secs(10 * 60);
+pub const DEFAULT_WINDOW: Duration = Duration::from_mins(10);
 pub const DEFAULT_MAX_IN_WINDOW: usize = 5;
 pub const DEFAULT_BACKOFF_BASE: Duration = Duration::from_secs(1);
 pub const DEFAULT_BACKOFF_CAP: Duration = Duration::from_secs(30);
@@ -332,7 +332,7 @@ mod tests {
 
     fn tracker(max: usize) -> CrashTracker {
         CrashTracker::new(
-            Duration::from_secs(600),
+            Duration::from_mins(10),
             max,
             Duration::from_secs(1),
             Duration::from_secs(30),
@@ -416,7 +416,7 @@ mod tests {
         }
         // 10 min + some slack later, a fresh crash. The early ones are
         // pruned; the fresh crash is the only record.
-        let later = t0 + Duration::from_secs(11 * 60);
+        let later = t0 + Duration::from_mins(11);
         let d = t.record(later, "fresh");
         assert_eq!(
             d,

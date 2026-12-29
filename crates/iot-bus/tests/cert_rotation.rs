@@ -280,13 +280,18 @@ fn build_config_against(root: &std::path::Path, publisher: &str) -> Config {
 /// does at handshake time — same trust-store construction; same
 /// `WebPkiServerVerifier`.
 fn build_verifier_for(ca_pem: &str) -> Arc<dyn ServerCertVerifier> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // rustls 0.23.48 deprecates the ring provider because it lacks
+    // post-quantum key exchange. This helper never does a key exchange:
+    // it only checks certificate signatures, and ring is the workspace's
+    // TLS backend, so it stays the right provider here.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
 
     let mut roots = rustls::RootCertStore::empty();
     let cert_der = pem_cert_to_der(ca_pem);
     roots.add(cert_der).expect("add CA to roots");
 
-    rustls::client::WebPkiServerVerifier::builder(Arc::new(roots))
+    rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
         .build()
         .expect("build verifier")
 }
