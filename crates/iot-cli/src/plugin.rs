@@ -727,8 +727,8 @@ mod tests {
     use super::*;
     use p256::ecdsa::signature::Signer as _;
     use p256::ecdsa::SigningKey;
+    use p256::elliptic_curve::Generate as _;
     use p256::pkcs8::LineEnding;
-    use rand_core::OsRng;
 
     const DEMO_MANIFEST: &str = r#"
 schema_version: 1
@@ -758,7 +758,7 @@ capabilities:
         // Generate a fresh ECDSA-P256 keypair, sign the wasm, and drop
         // `plugin.wasm.sig` + `cosign.pub` alongside — the shape real
         // `cosign sign-blob` produces.
-        let sk = SigningKey::random(&mut OsRng);
+        let sk = SigningKey::generate();
         let sig: Signature = sk.sign(wasm);
         let sig_der = sig.to_der();
         fs::write(dir.join("plugin.wasm.sig"), B64.encode(sig_der.as_bytes())).unwrap();
@@ -1157,7 +1157,7 @@ capabilities:
 
         // Generate a *different* trust pub that won't match the install's sig.
         let other = tempfile::tempdir().unwrap();
-        let sk2 = SigningKey::random(&mut OsRng);
+        let sk2 = SigningKey::generate();
         let pem2 = sk2
             .verifying_key()
             .to_public_key_pem(LineEnding::LF)
@@ -1177,7 +1177,7 @@ capabilities:
     fn pubkey_fingerprint_is_stable() {
         // Same key in same PEM file → same fingerprint twice in a row.
         let dir = tempfile::tempdir().unwrap();
-        let sk = SigningKey::random(&mut OsRng);
+        let sk = SigningKey::generate();
         let pem = sk
             .verifying_key()
             .to_public_key_pem(LineEnding::LF)

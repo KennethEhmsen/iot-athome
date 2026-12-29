@@ -59,6 +59,8 @@ futures.workspace = true
 wasmtime-wasi.workspace = true
 
 [dev-dependencies]
+# Only to assert that the dependency graph enables one TLS crypto backend.
+rustls.workspace = true
 # Supervisor DLQ marker tests write into a temp dir.
 tempfile = "3.14"
 # Broker integration test spins a Mosquitto 2.x container with an

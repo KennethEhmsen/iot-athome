@@ -58,7 +58,7 @@ ulid.workspace = true
 [dev-dependencies]
 # Integration test signs a synthetic plugin.wasm with a freshly-generated
 # P-256 key, then verifies the install path accepts it. Needs the
-# `signing` feature + an OS random generator (the latter inherited from
-# the main `rand_core` dep above).
-p256 = { workspace = true, features = ["ecdsa", "pem", "std"] }
+# `signing` feature + an OS random generator (`getrandom`, for
+# `SigningKey::generate`).
+p256 = { workspace = true, features = ["ecdsa", "getrandom", "pem", "std"] }
 tempfile = "3.14"

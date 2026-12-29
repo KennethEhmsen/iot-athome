@@ -64,7 +64,7 @@ exclude = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.94"
 authors = ["IoT-AtHome"]
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/iot-athome/iot-athome"
@@ -113,15 +113,16 @@ hyper = "1.5"
 async-nats = "0.47"
 
 # --- mqtt ---
-# use-rustls: mandatory. OpenSSL is banned by ADR-0006 / deny.toml.
-# 0.25 was tried — it still hard-pins rustls-webpki 0.102.8 (the
-# vulnerable line) for CRL parsing, so the bump didn't move the needle
-# on the RUSTSEC-2026-{0049,0098,0099,0104} family. Staying on 0.24
-# until rumqttc upstream actually moves to webpki 0.103.x.
-rumqttc = { version = "0.24", default-features = false, features = ["use-rustls"] }
+# rustls is mandatory: OpenSSL is banned by ADR-0006 / deny.toml. The
+# `-no-provider` variant keeps aws-lc-rs out, so `ring` stays the only
+# crypto backend; with both enabled rustls panics on first use.
+# 0.25 runs TLS on rustls 0.23, so certificate checks use a patched
+# rustls-webpki. It still pulls in webpki 0.102.8 for one error type;
+# deny.toml documents why those advisories don't apply.
+rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
 
 # --- storage ---
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "macros", "sqlite", "postgres", "migrate", "chrono", "uuid"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "macros", "sqlite", "postgres", "migrate", "chrono", "uuid"] }
 
 # --- crypto / identity ---
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
@@ -132,7 +133,7 @@ sigstore = "0.10"
 # with the pubkey shipped as PEM SubjectPublicKeyInfo. `p256` handles exactly
 # that envelope without pulling the full sigstore/OCI/Rekor stack. Full
 # cosign keyless (Rekor + Fulcio) flow migrates later in M6 (ADR-0006).
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pem", "std"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pem", "std"] }
 base64 = "0.22"
 # `iotctl plugin list` hashes the trust pubkey's SPKI for fingerprinting.
 # Already in the dep graph via async-nats / signatory; pinning here so we
@@ -162,8 +163,10 @@ uuid = { version = "1.11", features = ["v4", "v7", "serde"] }
 # --- wasm plugin host (ADR-0003) ---
 # 36+ required: RUSTSEC-2025-0046, -2025-0118, -2026-0020, -2026-0021,
 # -2026-0085, -2026-0086, -2026-0087. Pinning exact per ADR-0003.
-wasmtime = { version = "36.0.7", features = ["component-model", "async"] }
-wasmtime-wasi = "36.0.7"
+# 36 is an LTS line that still gets security backports, so take patch
+# releases here and make the jump to the next LTS (48) a planned change.
+wasmtime = { version = "36.0.25", features = ["component-model", "async"] }
+wasmtime-wasi = "36.0.25"
 wit-bindgen = "0.36"
 
 # --- cli ---
@@ -190,7 +193,7 @@ cel-interpreter = "0.10"
 
 # --- testing ---
 tokio-test = "0.4"
-testcontainers = "0.27"
+testcontainers = "0.29"
 insta = "1.41"
 rstest = "0.23"
 

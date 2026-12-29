@@ -63,18 +63,32 @@ ignore = [
   # rustls-pemfile — unmaintained crate, still-secure code.
   # Transitive via reqwest; will drop naturally on next reqwest bump.
   "RUSTSEC-2025-0134",
-  # rustls-webpki 0.102.8 CVEs — transitive via rumqttc 0.24 → rustls 0.22.
-  # rumqttc upstream has not yet bumped; the adapter uses MQTT over the
-  # local Docker network only, so CRL/name-constraint edge cases aren't
-  # reachable. Tried rumqttc 0.25 — it still hard-pins webpki 0.102.8 for
-  # CRL parsing, so the upgrade didn't help. Revisit: on next rumqttc
-  # release that actually bumps webpki to 0.103.x.
+  # rustls-webpki 0.102.8 — still a hard dependency of rumqttc 0.25.1, but
+  # only for its `webpki::Error` type (rumqttc src/tls.rs). Certificate
+  # verification runs through rustls 0.23 -> rustls-webpki 0.103.17+, which
+  # has all of these fixes, so none of the affected code is reachable.
+  # Revisit: on the next rumqttc release that moves to webpki 0.103.x.
   "RUSTSEC-2026-0049",
   "RUSTSEC-2026-0098",
   "RUSTSEC-2026-0099",
-  # RUSTSEC-2026-0104 — reachable panic in BorrowedCertRevocationList::from_der.
-  # Same root cause; CRL parsing isn't on the rumqttc → broker code path.
   "RUSTSEC-2026-0104",
+  "RUSTSEC-2026-0382",
+  # chrono — flagged unmaintained 2026-09, no known vulnerability and no
+  # patched version to move to. Used across the workspace and by sqlx.
+  # Revisit: plan a move to `jiff` or `time`.
+  "RUSTSEC-2026-0543",
+  # zip 0.6.6 — only with the opt-in `wake-phrase` feature of iot-voice:
+  # rustpotter 3.0.2 (latest) -> candle-core 0.2 -> zip. All six concern
+  # extracting archives, AES entries or `ZipStreamReader`. candle-core only
+  # uses zip to load .npz/.pt files, never extracts to disk, and rustpotter
+  # calls neither loader. No rustpotter release allows a patched zip.
+  # Revisit: before shipping `wake-phrase`, or on a new rustpotter release.
+  "RUSTSEC-2026-0367",
+  "RUSTSEC-2026-0368",
+  "RUSTSEC-2026-0369",
+  "RUSTSEC-2026-0429",
+  "RUSTSEC-2026-0545",
+  "RUSTSEC-2026-0548",
   # paste 1.0.15 unmaintained — author archived the repo. Transitive via
   # cel-interpreter 0.10 → antlr4rust 0.3.0-rc2 → better_any → paste, used
   # for proc-macro identifier joining at compile time only (no runtime

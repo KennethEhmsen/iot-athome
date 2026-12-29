@@ -743,4 +743,14 @@ mod tests {
         let err = mqtt_options(&cfg).unwrap_err();
         assert!(format!("{err:#}").contains("read MQTT"), "got: {err:#}");
     }
+
+    /// rustls panics on the first TLS connection when both `ring` and
+    /// `aws-lc-rs` are enabled and nobody picked one. rumqttc's
+    /// `use-rustls` feature turns on `aws-lc-rs`, which would break both
+    /// MQTT and NATS over TLS while every plaintext test stays green.
+    #[test]
+    #[allow(deprecated)] // the same call rumqttc makes internally
+    fn tls_config_builds_without_an_explicit_crypto_provider() {
+        let _ = rustls::ClientConfig::builder();
+    }
 }
