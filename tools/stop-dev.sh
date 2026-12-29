@@ -3,6 +3,6 @@
 
 set -euo pipefail
 powershell.exe -NoProfile -Command \
-  "Get-Process iot-registry,iot-gateway,zigbee2mqtt-adapter -ErrorAction SilentlyContinue | Stop-Process -Force" \
+  "Get-Process iot-registry,iot-gateway,iot-plugin-host,iot-automation -ErrorAction SilentlyContinue | Stop-Process -Force" \
   2>/dev/null || true
 echo "stopped iot-* services"

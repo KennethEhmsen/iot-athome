@@ -24,7 +24,7 @@ use anyhow::{Context as _, Result};
 use wasmtime::Engine;
 
 use crate::runtime::{spawn_plugin_task, PluginHandle, DEFAULT_FUEL_PER_CALL};
-use crate::{load_plugin_dir, HostBindings};
+use crate::{bus_router, load_plugin_dir, HostBindings};
 
 /// Marker filename inside `<plugin_dir>/<id>/` recording that the host
 /// gave up trying to restart this plugin.
@@ -244,10 +244,21 @@ pub async fn supervise(engine: Engine, install_dir: PathBuf, bindings: HostBindi
         let PluginHandle { id, tx, join } =
             spawn_plugin_task(manifest.id.clone(), store, plugin, fuel_per_call);
 
+        // Deliver the manifest's `bus.subscribe` subjects to the mailbox.
+        // Messages that arrive during init() wait there.
+        let bus_tasks = match bindings.bus.as_ref() {
+            Some(bus) => {
+                let patterns = &manifest.capabilities.bus.subscribe;
+                Some(bus_router::forward(bus, &id, patterns, &tx).await)
+            }
+            None => None,
+        };
+
         // We drop `tx` *after* `join.await` so the channel stays open for
         // the full task lifetime — otherwise the task would see a closed
         // channel and exit cleanly as soon as it finished init.
         let outcome = join.await;
+        drop(bus_tasks);
         drop(tx);
 
         // Flush any MQTT router registrations this incarnation left

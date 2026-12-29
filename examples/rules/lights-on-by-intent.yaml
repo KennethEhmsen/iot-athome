@@ -28,7 +28,7 @@ triggers:
 when: 'payload.args.target == "kitchen"'
 actions:
   - !publish
-    subject: cmd.zigbee2mqtt.kitchen-bulb.switch.cmd
+    subject: cmd.zigbee2mqtt.kitchen-bulb.switch
     iot_type: iot.device.v1.Command
     payload_template: |
       {"action": "on"}

@@ -80,6 +80,12 @@ pub fn entity_spec(key: &str) -> Option<EntitySpec> {
             device_class: "door",
             capability: "contact",
         },
+        "state" => EntitySpec {
+            type_: "switch",
+            unit: "",
+            device_class: "switch",
+            capability: "on_off",
+        },
         "action" => EntitySpec {
             type_: "event.button",
             unit: "",
@@ -88,6 +94,25 @@ pub fn entity_spec(key: &str) -> Option<EntitySpec> {
         },
         _ => return None,
     })
+}
+
+/// Canonical `(entity, value)` for a recognised key. Everything passes
+/// through unchanged except zigbee2mqtt's on/off `state`, which becomes a
+/// boolean `switch` — the entity commands address. Other `state` values
+/// (covers and locks) aren't switches and yield `None`.
+#[must_use]
+pub fn canonical_entity<'a>(
+    key: &'a str,
+    value: &serde_json::Value,
+) -> Option<(&'a str, serde_json::Value)> {
+    if key != "state" {
+        return Some((key, value.clone()));
+    }
+    match value.as_str() {
+        Some("ON") => Some(("switch", true.into())),
+        Some("OFF") => Some(("switch", false.into())),
+        _ => None,
+    }
 }
 
 /// Filter an iterator of JSON keys down to those in our catalog. Used
@@ -144,6 +169,24 @@ mod tests {
         let known: Vec<_> = known_entity_keys(keys.iter().copied());
         // Order preserved from the input iterator.
         assert_eq!(known, vec!["temperature", "humidity", "battery"]);
+    }
+
+    #[test]
+    fn on_off_state_becomes_boolean_switch() {
+        use serde_json::json;
+        assert_eq!(
+            canonical_entity("state", &json!("ON")),
+            Some(("switch", json!(true)))
+        );
+        assert_eq!(
+            canonical_entity("state", &json!("OFF")),
+            Some(("switch", json!(false)))
+        );
+        assert_eq!(canonical_entity("state", &json!("OPEN")), None);
+        assert_eq!(
+            canonical_entity("humidity", &json!(40)),
+            Some(("humidity", json!(40)))
+        );
     }
 
     #[test]

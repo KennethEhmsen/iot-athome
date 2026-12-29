@@ -10,7 +10,7 @@ triggers:
 when: "payload.value > 25"
 actions:
   - !publish
-    subject: cmd.zigbee2mqtt.kitchen-fan.switch.cmd
+    subject: cmd.zigbee2mqtt.kitchen-fan.switch
     iot_type: iot.device.v1.Command
     payload_template: |
       {"action": "on"}
