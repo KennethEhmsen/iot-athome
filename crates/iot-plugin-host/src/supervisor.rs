@@ -24,7 +24,7 @@ use anyhow::{Context as _, Result};
 use wasmtime::Engine;
 
 use crate::runtime::{spawn_plugin_task, PluginHandle, DEFAULT_FUEL_PER_CALL};
-use crate::{bus_router, load_plugin_dir, HostBindings};
+use crate::{bus_router, load_plugin_dir, plugin_creds, HostBindings};
 
 /// Marker filename inside `<plugin_dir>/<id>/` recording that the host
 /// gave up trying to restart this plugin.
@@ -204,13 +204,23 @@ pub fn clear_dead_lettered(install_dir: &Path) -> std::io::Result<()> {
 /// Only returns `Err` when the supervisor itself fails (e.g. can't
 /// write the DLQ marker to disk). Plugin-level failures are handled
 /// internally and converted to `Ok(())` on DLQ.
-pub async fn supervise(engine: Engine, install_dir: PathBuf, bindings: HostBindings) -> Result<()> {
+pub async fn supervise(
+    engine: Engine,
+    install_dir: PathBuf,
+    mut bindings: HostBindings,
+) -> Result<()> {
     if is_dead_lettered(&install_dir) {
         tracing::warn!(
             dir = %install_dir.display(),
             "refusing to supervise dead-lettered plugin (clear .dead-lettered to retry)"
         );
         return Ok(());
+    }
+
+    if let Some(cfg) = &bindings.plugin_bus {
+        if let Some(own) = plugin_creds::connect(cfg, &install_dir).await {
+            bindings.bus = Some(own);
+        }
     }
 
     let mut tracker = CrashTracker::default();

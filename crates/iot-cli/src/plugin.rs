@@ -36,7 +36,7 @@ use iot_plugin_host::capabilities::CapabilityMap;
 use iot_plugin_host::manifest::Manifest;
 use iot_plugin_host::supervisor;
 
-use crate::secfile::restrict_permissions;
+use iot_bus::secfile::restrict_permissions;
 
 /// Default install root. Kept in sync with `iot_plugin_host::Config`'s own
 /// default so `iotctl plugin install` writes to the same place the host
@@ -352,11 +352,10 @@ fn mint_creds_post_install(dest: &Path, plugin_id: &str, account_seed_path: &Pat
     let user =
         nkeys::KeyPair::from_seed(user_seed.trim()).map_err(|e| anyhow!("parse user seed: {e}"))?;
 
-    let acl = crate::nats::parse_acl(&acl_path)?;
-    let creds = crate::nats::issue_and_format_creds(&account, &user, plugin_id, &acl)?;
-
-    fs::write(&creds_path, &creds).with_context(|| format!("write {}", creds_path.display()))?;
-    restrict_permissions(&creds_path)?;
+    let acl = iot_bus::creds::read_acl(&acl_path)?;
+    let creds = iot_bus::creds::mint(&account, &user, plugin_id, &acl)
+        .map_err(|e| anyhow!("mint creds: {e}"))?;
+    iot_bus::creds::write(&creds_path, &creds)?;
 
     tracing::info!(
         plugin = %plugin_id,

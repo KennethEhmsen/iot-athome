@@ -13,6 +13,7 @@ pub mod component;
 pub mod manifest;
 pub mod mqtt;
 pub mod mqtt_acl;
+pub mod plugin_creds;
 pub mod runtime;
 pub mod supervisor;
 
@@ -40,6 +41,12 @@ pub struct Config {
     /// `bus::publish` calls dry-run and no command reaches them.
     #[serde(default)]
     pub bus: Option<iot_bus::Config>,
+    /// NATS account seed (`IOT_NATS_ACCOUNT_SEED`, the same file `iotctl
+    /// plugin install` uses). With it the host keeps every plugin's
+    /// `nats.creds` renewed; without it they stop working 90 days after
+    /// install.
+    #[serde(default)]
+    pub nats_account_seed: Option<PathBuf>,
     /// MQTT broker this host connects to on startup. When present,
     /// plugins declaring `capabilities.mqtt.*` get a live broker
     /// handle; when absent, those plugins still load but their
@@ -58,7 +65,12 @@ fn default_plugin_dir() -> String {
 /// without a live NATS server, on-disk audit log, or MQTT broker.
 #[derive(Debug, Clone, Default)]
 pub struct HostBindings {
+    /// The host's own connection, used by plugins without a `nats.creds`.
     pub bus: Option<Bus>,
+    /// Broker address and client certificate for the connection each
+    /// plugin with a `nats.creds` gets of its own, so the broker enforces
+    /// that plugin's subjects too.
+    pub plugin_bus: Option<iot_bus::Config>,
     pub audit: Option<Arc<AuditLog>>,
     /// Shared MQTT broker handle (per-host-process) — owns the rumqttc
     /// client and the `MqttRouter` that fans inbound messages out to
@@ -252,6 +264,14 @@ pub async fn run(cfg: Config) -> Result<()> {
         "iot-plugin-host starting"
     );
 
+    if let Some(seed) = &cfg.nats_account_seed {
+        let account = plugin_creds::load_account(seed)?;
+        plugin_creds::renew_all(&account, &found);
+        tokio::spawn(plugin_creds::keep_renewed(account, found.clone()));
+    } else {
+        tracing::warn!("no nats_account_seed configured — plugin creds are not renewed");
+    }
+
     // A configured bus that can't be reached is fatal: without it no state
     // leaves the plugins and no command reaches them, so exit and let the
     // service manager retry rather than run a host that looks healthy.
@@ -295,6 +315,7 @@ pub async fn run(cfg: Config) -> Result<()> {
     // role is just to spawn them and wait for ctrl-c.
     let bindings = HostBindings {
         bus,
+        plugin_bus: cfg.bus,
         mqtt,
         ..HostBindings::default()
     };

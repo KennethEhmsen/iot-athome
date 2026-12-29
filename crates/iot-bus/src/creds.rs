@@ -1,10 +1,82 @@
-//! Reading NATS `.creds` files (see [`crate::jwt::format_creds_file`] for
-//! the layout).
+//! NATS `.creds` files: mint, write, read (see
+//! [`crate::jwt::format_creds_file`] for the layout).
 
 use std::io;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
+use base64::Engine as _;
+use rand_core::{OsRng, RngCore as _};
+
+use crate::jwt::{format_creds_file, issue_user_jwt, JwtError, UserAcl, UserClaims};
+
+/// User-JWT lifetime, 90 days, so leaked creds stop working on a sane
+/// horizon. The plugin host renews plugin creds; `iotctl nats
+/// mint-services` renews service creds.
+pub const USER_JWT_TTL_SECS: u64 = 90 * 24 * 60 * 60;
+
+/// Seconds since the Unix epoch.
+#[must_use]
+pub fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Mint a user JWT valid for [`USER_JWT_TTL_SECS`] from now and return the
+/// `.creds` file contents.
+///
+/// # Errors
+/// Signing or seed-encoding failure.
+pub fn mint(
+    account: &nkeys::KeyPair,
+    user: &nkeys::KeyPair,
+    name: &str,
+    acl: &UserAcl,
+) -> Result<String, JwtError> {
+    let mut id = [0u8; 16];
+    OsRng.fill_bytes(&mut id);
+    let now = unix_now();
+    let exp = now.saturating_add(USER_JWT_TTL_SECS);
+    let jwt = issue_user_jwt(
+        account,
+        &user.public_key(),
+        name,
+        acl,
+        now,
+        exp,
+        &B64URL.encode(id),
+    )?;
+    Ok(format_creds_file(&jwt, &user.seed()?))
+}
+
+/// Write a creds file readable only by the current user. It is renamed
+/// into place, since a running service may read it at any time.
+///
+/// # Errors
+/// Filesystem errors, with the path in the message.
+pub fn write(path: &Path, contents: &str) -> io::Result<()> {
+    let tmp = path.with_extension("creds.tmp");
+    std::fs::write(&tmp, contents)
+        .and_then(|()| crate::secfile::restrict_permissions(&tmp))
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| io::Error::new(e.kind(), format!("write {}: {e}", path.display())))
+}
+
+/// Read the `allow_pub` / `allow_sub` lists from the `acl.json` that
+/// `iotctl plugin install` writes.
+///
+/// # Errors
+/// The file can't be read or isn't JSON.
+pub fn read_acl(path: &Path) -> io::Result<UserAcl> {
+    std::fs::read_to_string(path)
+        .and_then(|raw| Ok(serde_json::from_str(&raw)?))
+        .map_err(|e| io::Error::new(e.kind(), format!("read {}: {e}", path.display())))
+}
 
 /// A parsed `.creds` file.
+#[allow(missing_debug_implementations)] // holds a private key
 pub struct Creds {
     jwt: String,
     user: nkeys::KeyPair,
@@ -33,6 +105,13 @@ impl Creds {
         Some(Self { jwt, user })
     }
 
+    /// The JWT's claims, without checking its signature.
+    #[must_use]
+    pub fn claims(&self) -> Option<UserClaims> {
+        let payload = self.jwt.split('.').nth(1)?;
+        serde_json::from_slice(&B64URL.decode(payload).ok()?).ok()
+    }
+
     /// Answer the server's connect challenge.
     ///
     /// # Errors
@@ -57,7 +136,30 @@ fn block<'a>(raw: &'a str, header: &str) -> Option<&'a str> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::jwt::format_creds_file;
+
+    #[test]
+    fn minted_file_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let acl_path = dir.path().join("acl.json");
+        std::fs::write(
+            &acl_path,
+            r#"{"plugin_id": "demo-echo", "user_nkey": "UAAAA",
+                "allow_pub": ["device.demo-echo.>"], "allow_sub": ["cmd.demo-echo.>"]}"#,
+        )
+        .unwrap();
+        let account = nkeys::KeyPair::new_account();
+        let user = nkeys::KeyPair::new_user();
+        let path = dir.path().join("nats.creds");
+        let acl = read_acl(&acl_path).unwrap();
+        write(&path, &mint(&account, &user, "demo-echo", &acl).unwrap()).unwrap();
+
+        let claims = Creds::load(&path).unwrap().claims().unwrap();
+        assert_eq!(claims.iss, account.public_key());
+        assert_eq!(claims.sub, user.public_key());
+        assert_eq!(claims.exp - claims.iat, USER_JWT_TTL_SECS);
+        assert_eq!(claims.nats.publish.allow, ["device.demo-echo.>"]);
+        assert_eq!(claims.nats.subscribe.allow, ["cmd.demo-echo.>"]);
+    }
 
     #[test]
     fn parses_what_format_creds_file_writes() {

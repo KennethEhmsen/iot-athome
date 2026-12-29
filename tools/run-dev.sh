@@ -10,42 +10,47 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 CERTS="./tools/devcerts/generated"
+EXE=""
+[[ "${OS:-}" == "Windows_NT" ]] && EXE=".exe"
 mkdir -p var
 
+# `component` picks the client certificate, `service` the NATS creds.
 common_bus_env() {
-  local component="$1"
+  local component="$1" service="$2"
   echo "IOT_BUS__URL=tls://127.0.0.1:4222"
   echo "IOT_BUS__CA_PATH=$CERTS/ca/ca.crt"
   echo "IOT_BUS__CLIENT_CERT_PATH=$CERTS/$component/$component.crt"
   echo "IOT_BUS__CLIENT_KEY_PATH=$CERTS/$component/$component.key"
-  echo "IOT_BUS__CREDS_PATH=$CERTS/nats/creds/$component.creds"
-  echo "IOT_BUS__PUBLISHER=$component"
+  echo "IOT_BUS__CREDS_PATH=$CERTS/nats/creds/$service.creds"
+  echo "IOT_BUS__PUBLISHER=$service"
 }
 
 start() {
-  local name="$1" bin="$2" component="$3"
+  local name="$1" bin="$2" component="$3" service="${4:-$3}"
   echo "starting $name"
-  env $(common_bus_env "$component" | xargs) "$bin" > "var/$name.log" 2>&1 &
+  env $(common_bus_env "$component" "$service" | xargs) "$bin" > "var/$name.log" 2>&1 &
   echo "  pid=$!"
 }
 
 # Service creds last 90 days; renew them on every start.
-./target/release/iotctl.exe nats mint-services
+./target/release/iotctl$EXE nats mint-services
 
-start iot-registry        "./target/release/iot-registry.exe"        registry
+start iot-registry        "./target/release/iot-registry$EXE"        registry
 sleep 1
-start iot-gateway         "./target/release/iot-gateway.exe"         gateway
+start iot-gateway         "./target/release/iot-gateway$EXE"         gateway
 
 # Plugins (`iotctl plugin install --plugin-dir var/plugins …`) and rules
 # (`iotctl rule add --rules-dir var/rules …`) for the dev loop.
 export IOT_PLUGIN_DIR="./var/plugins" IOT_RULES_DIR="./var/rules"
 mkdir -p "$IOT_PLUGIN_DIR" "$IOT_RULES_DIR"
+# Lets the host renew plugin creds before they expire.
+export IOT_NATS_ACCOUNT_SEED="$CERTS/nats/iot-account.nk"
 export IOT_MQTT__HOST="127.0.0.1" IOT_MQTT__PORT="8884"
 export IOT_MQTT__TLS__CA="$CERTS/ca/ca.crt"
 export IOT_MQTT__TLS__CERT="$CERTS/zigbee-adapter/zigbee-adapter.crt"
 export IOT_MQTT__TLS__KEY="$CERTS/zigbee-adapter/zigbee-adapter.key"
-start iot-plugin-host     "./target/release/iot-plugin-host.exe"     zigbee-adapter
-start iot-automation      "./target/release/iot-automation.exe"      client
+start iot-plugin-host     "./target/release/iot-plugin-host$EXE"     zigbee-adapter plugin-host
+start iot-automation      "./target/release/iot-automation$EXE"      client automation
 
 echo
 echo "logs: var/iot-registry.log, var/iot-gateway.log, var/iot-plugin-host.log, var/iot-automation.log"

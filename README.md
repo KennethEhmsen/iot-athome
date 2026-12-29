@@ -4,16 +4,18 @@
 
 A protocol-agnostic, ML-enhanced, voice-enabled home automation platform with a hardened plugin runtime. Local-first. Security before anything.
 
-> **Status: W1 foundation scaffolding.** No code runs yet. The repo holds the design, the architectural decisions, and the skeleton a developer needs to start contributing.
+> **Status: pre-1.0, developer preview.** The bus, device registry, gateway, rule engine and WASM plugin host run, and a command travels from voice or a rule to a Zigbee bulb. So far that is tested with a simulated bulb only. See [docs/STATUS.md](docs/STATUS.md) for what works and what doesn't.
 
 ## What this is
 
-- **Every home protocol** behind a plugin boundary — 433/868/915 MHz, Zigbee, Z-Wave, Matter/Thread, BLE, Wi-Fi (MQTT/mDNS/SSDP/CoAP), IR, KNX, Modbus — and the plugin model ensures new protocols are additions, not forks.
-- **Capability-sandboxed plugins.** Signed, resource-limited, least-privilege. Nothing runs with ambient authority.
-- **ML subsystem** for anomaly detection, disaggregation (NILM), occupancy, suggestions — predictions only, never actuation without a rule.
-- **Local voice** — wake, STT, NLU, TTS on-device. Cloud is opt-in, pinned, revocable.
-- **Command Central** — dedicated wall-panel UX with per-person ephemeral auth, not shared-login.
-- **Edge ML reference plugins** for water-meter CV, 3-phase mains power, and heating flow/return COP.
+The aim, with what exists today:
+
+- **Every home protocol behind a plugin boundary.** Zigbee (through Zigbee2MQTT) and 433 MHz (through rtl_433) work. Matter is a scaffold. Z-Wave, BLE, KNX and the rest are planned.
+- **Capability-sandboxed plugins.** WASM components that can only reach the topics, subjects and hosts their manifest lists. Signature checked at install.
+- **Local automation.** YAML rules with CEL conditions.
+- **Local voice.** Wake word, speech-to-text and speech output run on the machine. Microphone, speech-to-text and wake phrase are behind build features.
+- **Web panel** with live device state and history.
+- **Planned:** ML-based anomaly detection and energy disaggregation, a dedicated wall panel, and reference hardware for water, power and heating meters.
 
 Read the full design: **[docs/IoT-AtHome-Design.docx](docs/IoT-AtHome-Design.docx)**.
 
@@ -27,45 +29,49 @@ iot-athome/
 ├── rust-toolchain.toml     # Pinned Rust
 ├── .github/workflows/      # CI
 ├── crates/                 # Rust services + libraries
-├── plugins/                # First-party signed plugins (WASM / OCI)
-├── services/ml/            # Python + ONNX Runtime (gRPC)
-├── panel/                  # PWA (React/TS/Vite) + kiosk shell
-├── firmware/               # ESP32 (PlatformIO / ESP-IDF)
-├── schemas/                # Protobuf (device/bus/registry) + plugin manifest JSON Schema
+├── plugins/                # First-party plugins (WASM)
+├── panel/                  # Web panel (React/TS/Vite)
+├── schemas/                # Protobuf + plugin manifest JSON Schema
+├── examples/rules/         # Example automation rules
 ├── deploy/compose/         # Dev infra (NATS, Mosquitto, Envoy, Keycloak, OTel)
-├── tools/                  # Dev tooling (cert mint, CI helpers)
+├── deploy/zigbee2mqtt/     # Example Zigbee2MQTT configuration
+├── tools/                  # Dev tooling (cert mint, run/stop, CI helpers)
 └── docs/
-    ├── IoT-AtHome-Design.docx     # Locked design
+    ├── STATUS.md                   # What works today
+    ├── IoT-AtHome-Design.docx      # Design
     ├── adr/                        # Architecture Decision Records
-    └── runbooks/
+    └── runbooks/                   # Step-by-step guides
 ```
 
-## Zero to dev in 15 minutes
+## Getting started
 
-On Linux or macOS with Nix installed:
+You need Docker, OpenSSL and Rust (`rust-toolchain.toml` picks the version). `nix develop` gives you all the tools on Linux and macOS. On Windows, use Git Bash.
 
 ```bash
-git clone <this-repo>
-cd iot-athome
+# 1) Mint the local CA, certificates and NATS creds (DEV ONLY, ADR-0006).
+./tools/devcerts/mint.sh            # or: just certs
 
-# 1) Open the pinned dev shell. First run downloads toolchains; later runs are instant.
-nix develop
+# 2) Start NATS, Mosquitto, Keycloak, Envoy and the observability stack.
+docker compose -f deploy/compose/dev-stack.yml up -d      # or: just dev
 
-# 2) Mint the local dev CA + component certs (ADR-0006: these are DEV ONLY).
-just certs
+# 3) Check that the bus accepts you.
+cargo run -p iot-cli --bin iotctl -- ping
 
-# 3) Boot the local infra (NATS, Mosquitto, Keycloak, Envoy, Tempo/Loki/Prom/Grafana).
-just dev
+# 4) Build and start the services. Logs land in var/.
+cargo build --release
+bash tools/run-dev.sh               # stop with tools/stop-dev.sh
 
-# 4) Lint + build everything that exists so far.
-just lint
-just build
-
-# 5) Tail logs / browse Grafana at http://localhost:3000 (admin/admin, anon view enabled).
-just dev-logs
+# 5) Panel, in another terminal.
+pnpm -C panel install && pnpm -C panel dev
 ```
 
-On Windows: use **WSL2** with Nix inside it. The Rust workspace compiles natively on Windows, but the `just dev` target assumes Linux because of systemd / cert-path conventions. Development of the panel alone works cross-platform via `pnpm -C panel`.
+Grafana is at <http://localhost:3001> (admin/admin), Keycloak at <http://localhost:8080>.
+
+NATS creds last 90 days. `run-dev.sh` renews the services' at every start and the plugin host renews the plugins' while it runs.
+
+**Next:** [connect a real Zigbee bulb](docs/runbooks/zigbee-sonoff.md) with a Sonoff ZBDongle-E.
+
+To run the CI checks locally, see [docs/LOCAL-CI.md](docs/LOCAL-CI.md).
 
 ## Decisions, documented
 
@@ -83,20 +89,16 @@ Every load-bearing choice is an ADR in [docs/adr/](docs/adr/):
 | [0008](docs/adr/0008-error-handling.md) | Error handling |
 | [0009](docs/adr/0009-logging-and-tracing.md) | Logging and tracing |
 | [0010](docs/adr/0010-config-format-and-layering.md) | Config format and layering |
-| [0011](docs/adr/0011-dev-bus-auth.md) | Dev-mode bus auth — mTLS-only, single IOT account (supersedes part of ADR-0004 in dev) |
+| [0011](docs/adr/0011-dev-bus-auth.md) | Dev-mode bus auth (superseded by 0016) |
+| [0012](docs/adr/0012-plugin-binding-layer.md) | Plugin binding layer |
+| [0013](docs/adr/0013-zigbee2mqtt-wasm-migration.md) | Zigbee2MQTT adapter as a WASM plugin |
+| [0014](docs/adr/0014-matter-integration-architecture.md) | Matter integration architecture |
+| [0015](docs/adr/0015-voice-pipeline-architecture.md) | Voice pipeline architecture |
+| [0016](docs/adr/0016-nats-service-credentials.md) | NATS credentials for services and plugins |
 
 ## Milestones
 
-| ID | Name (duration) | Scope |
-|----|-----------------|-------|
-| **M1** | Skeleton (4 wks) | Bus + registry + gateway + auth + one real Zigbee adapter + web stub. **Current milestone.** |
-| M2 | Plugin SDK (4 wks) | Wasmtime host + capability model + 3 adapters (Z-Wave, 433 SDR, Matter). |
-| M3 | Automation + Obs (3 wks) | CEL rule engine, full OTel, audit log. |
-| M3.5 | Command Central v1 (3 wks) | PWA + kiosk wrapper + core tiles + device-cert enrollment. |
-| M4 | ML + edge-ML reference plugins (4 wks) | First ML models, water-meter CV, 3-phase power, heating flow/return. |
-| M4b | COP derivation | Cross-plugin ML subscription (power × heating → COP). |
-| M5 | Voice (4 wks) | Wake/STT/NLU/TTS closed-domain; NILM pipeline. |
-| M6 | Hardening / cert prep (3 wks) | Pen test, ETSI 303 645 checklist, vuln disclosure program. |
+M1 to M5b are released (`v0.6.0-m5b` is the latest tag). M6, hardening towards `v1.0.0`, is in progress: [docs/M6-PLAN.md](docs/M6-PLAN.md).
 
 ## Contributing
 

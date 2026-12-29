@@ -133,6 +133,10 @@ mint_component panel          "panel.iot.local"     DNS:panel.iot.local     DNS:
 # adapter has its own cert.
 mint_component zigbee-adapter "zigbee-adapter"      DNS:zigbee-adapter      DNS:localhost
 
+# Zigbee2MQTT itself, which runs next to the stack and needs its own MQTT
+# login (docs/runbooks/zigbee-sonoff.md).
+mint_component zigbee2mqtt    "zigbee2mqtt"         DNS:zigbee2mqtt         DNS:localhost
+
 # Client cert used by `iotctl` and by the panel's device identity during dev.
 mint_component client         "dev-client"          DNS:dev-client          DNS:localhost
 

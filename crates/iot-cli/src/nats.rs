@@ -35,38 +35,11 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context as _, Result};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
-use base64::Engine as _;
 use clap::Subcommand;
-use rand_core::{OsRng, RngCore as _};
 
-use iot_bus::jwt::{
-    format_creds_file, issue_account_jwt, issue_operator_jwt, issue_user_jwt, AccountLimits,
-    UserAcl,
-};
-
-use crate::secfile::restrict_permissions;
-
-/// Default user-JWT lifetime — 90 days. Long enough that operators
-/// don't have to refresh weekly during dev; short enough that a
-/// compromised plugin's creds expire on a sane horizon. Refresh by
-/// re-running `iotctl plugin install` (or `iotctl nats mint-user`).
-///
-/// Sized to 90 d × 24 h × 3600 s — the audit's H1 finding flagged
-/// non-expiring user JWTs as accidental "forever creds"; this
-/// constant is the explicit deny.
-pub const USER_JWT_TTL_SECS: u64 = 90 * 24 * 60 * 60;
-
-/// Produce a fresh JWT id (`jti`) — 16 random bytes, base64url-no-pad
-/// encoded. Sufficient entropy that two simultaneously-minted JWTs
-/// collide with probability << 2^-64 per RFC 7519 §4.1.7 guidance,
-/// which is the precondition for jti to be useful as a revocation
-/// reference.
-fn generate_jti() -> String {
-    let mut bytes = [0u8; 16];
-    OsRng.fill_bytes(&mut bytes);
-    B64URL.encode(bytes)
-}
+use iot_bus::creds;
+use iot_bus::jwt::{issue_account_jwt, issue_operator_jwt, AccountLimits, UserAcl};
+use iot_bus::secfile::restrict_permissions;
 
 /// What one first-party service may do on the bus.
 struct ServiceAcl {
@@ -327,14 +300,10 @@ fn cmd_mint_services(dir: &Path) -> Result<()> {
             allow_sub: service.subscribe.iter().map(ToString::to_string).collect(),
         };
         let user = nkeys::KeyPair::new_user();
-        let creds = issue_and_format_creds(&account, &user, service.name, &acl)?;
-
-        // Renamed into place: a running service may read the file any time.
         let path = creds_dir.join(format!("{}.creds", service.name));
-        let tmp = path.with_extension("creds.tmp");
-        fs::write(&tmp, &creds).with_context(|| format!("write {}", tmp.display()))?;
-        restrict_permissions(&tmp)?;
-        fs::rename(&tmp, &path).with_context(|| format!("write {}", path.display()))?;
+        let blob = creds::mint(&account, &user, service.name, &acl)
+            .map_err(|e| anyhow!("mint {} creds: {e}", service.name))?;
+        creds::write(&path, &blob)?;
         println!("minted {}", path.display());
     }
     Ok(())
@@ -359,8 +328,8 @@ fn cmd_mint_user(
     let user =
         nkeys::KeyPair::from_seed(user_seed.trim()).map_err(|e| anyhow!("parse user seed: {e}"))?;
 
-    let acl = parse_acl(acl_path)?;
-    let creds = issue_and_format_creds(&account, &user, name, &acl)?;
+    let acl = creds::read_acl(acl_path)?;
+    let blob = creds::mint(&account, &user, name, &acl).map_err(|e| anyhow!("mint creds: {e}"))?;
 
     let default_out = user_seed_path
         .parent()
@@ -368,8 +337,7 @@ fn cmd_mint_user(
         .ok_or_else(|| anyhow!("user seed has no parent dir"))?;
     let out_path = out.map_or(default_out, Path::to_path_buf);
 
-    fs::write(&out_path, &creds).with_context(|| format!("write {}", out_path.display()))?;
-    restrict_permissions(&out_path)?;
+    creds::write(&out_path, &blob)?;
 
     println!(
         "minted user JWT for {} → {}\n  user nkey: {}\n  account:   {}",
@@ -379,64 +347,6 @@ fn cmd_mint_user(
         account.public_key(),
     );
     Ok(())
-}
-
-/// Library-level helper — called both from the CLI path and from
-/// `iotctl plugin install`'s post-install hook (no fork/exec).
-///
-/// Reads the `acl.json` an earlier pass of `generate_nats_identity`
-/// wrote, then mints a user JWT + formats a creds-file blob.
-///
-/// # Errors
-/// IO on the ACL path, JSON parse, or JWT minting failure.
-pub fn issue_and_format_creds(
-    account: &nkeys::KeyPair,
-    user: &nkeys::KeyPair,
-    name: &str,
-    acl: &UserAcl,
-) -> Result<String> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    // `saturating_add` because `now == 0` (in the unlikely case the
-    // clock pre-dates the epoch) would wrap; the worst-case fallback
-    // is a JWT with `exp == u64::MAX`, which the NATS server treats
-    // as "no expiry" — matches the pre-H1 behaviour rather than
-    // refusing to mint.
-    let exp = now.saturating_add(USER_JWT_TTL_SECS);
-    let jti = generate_jti();
-    let jwt = issue_user_jwt(account, &user.public_key(), name, acl, now, exp, &jti)
-        .map_err(|e| anyhow!("mint user JWT: {e}"))?;
-    let seed = user.seed().map_err(|e| anyhow!("encode user seed: {e}"))?;
-    Ok(format_creds_file(&jwt, &seed))
-}
-
-/// Parse the `acl.json` snapshot `iotctl plugin install` wrote.
-///
-/// Exported for re-use from the install path — the fields are
-/// `allow_pub` + `allow_sub`, matching the [`UserAcl`] layout.
-///
-/// # Errors
-/// IO on the ACL path or JSON parse.
-pub fn parse_acl(path: &Path) -> Result<UserAcl> {
-    let raw = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let v: serde_json::Value =
-        serde_json::from_str(&raw).with_context(|| format!("parse JSON {}", path.display()))?;
-    let collect_subjects = |key: &str| {
-        v.get(key)
-            .and_then(|a| a.as_array())
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|s| s.as_str().map(ToOwned::to_owned))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    };
-    Ok(UserAcl {
-        allow_pub: collect_subjects("allow_pub"),
-        allow_sub: collect_subjects("allow_sub"),
-    })
 }
 
 #[cfg(test)]
@@ -496,25 +406,6 @@ mod tests {
         cmd_bootstrap(td.path(), false, "IOT").expect("first");
         let err = cmd_bootstrap(td.path(), false, "IOT").unwrap_err();
         assert!(err.to_string().contains("already exists"), "{err}");
-    }
-
-    #[test]
-    fn parse_acl_reads_existing_format() {
-        let td = TempDir::new().unwrap();
-        let path = td.path().join("acl.json");
-        fs::write(
-            &path,
-            r#"{
-                "plugin_id": "demo-echo",
-                "user_nkey": "UAAAA",
-                "allow_pub": ["device.demo-echo.>", "sys.demo-echo.>"],
-                "allow_sub": ["cmd.demo-echo.>"]
-            }"#,
-        )
-        .unwrap();
-        let acl = parse_acl(&path).expect("parse");
-        assert_eq!(acl.allow_pub, vec!["device.demo-echo.>", "sys.demo-echo.>"]);
-        assert_eq!(acl.allow_sub, vec!["cmd.demo-echo.>"]);
     }
 
     #[test]

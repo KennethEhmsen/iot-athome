@@ -44,8 +44,7 @@ async fn demo_echo_manifest_load_init_deny_audit() -> Result<(), Box<dyn std::er
             bus: None,
             audit: Some(audit.clone()),
             mqtt: None,
-            registry: None,
-            net_client: None,
+            ..HostBindings::default()
         },
     )
     .await?;

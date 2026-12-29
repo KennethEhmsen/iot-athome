@@ -12,9 +12,10 @@
 
 #![forbid(unsafe_code)]
 
-mod creds;
+pub mod creds;
 pub mod jetstream;
 pub mod jwt;
+pub mod secfile;
 
 use async_nats::HeaderMap;
 use iot_proto::headers::{

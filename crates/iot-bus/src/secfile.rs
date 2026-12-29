@@ -1,7 +1,7 @@
-//! Cross-platform "lock this secret-bearing file down to the current
-//! user only" helper. Used by `iotctl nats bootstrap` (operator +
-//! account seeds, account JWT — collectively the trust root) and
-//! `iotctl plugin install` (per-plugin user nkey seed + nats.creds).
+//! Lock a secret-bearing file down to the current user.
+//!
+//! Used for everything that holds a NATS key: the trust root, plugin nkey
+//! seeds and `.creds` files.
 //!
 //! POSIX path: `chmod 0600`. Standard.
 //!
@@ -22,15 +22,8 @@
 //! Tested on Windows 10/11 and Windows Server 2019/2022. The
 //! `icacls` argument shape is documented stable since Windows 7.
 
+use std::io;
 use std::path::Path;
-
-use anyhow::Result;
-// `Context` is needed by both arms (POSIX `with_context` + Windows
-// `with_context` on the icacls invocation). `bail` is Windows-only
-// — scoped inside that arm so the Linux build doesn't trip
-// `unused-imports` lint.
-#[cfg(any(unix, windows))]
-use anyhow::Context as _;
 
 /// Restrict `path` to be read/write-only by the current user.
 ///
@@ -44,30 +37,29 @@ use anyhow::Context as _;
 /// * POSIX: filesystem error from `set_permissions`.
 /// * Windows: `USERNAME` env-var unset, non-UTF-8 path, or `icacls`
 ///   non-zero exit.
-pub fn restrict_permissions(path: &Path) -> Result<()> {
+pub fn restrict_permissions(path: &Path) -> io::Result<()> {
     restrict_inner(path)
 }
 
 #[cfg(unix)]
-fn restrict_inner(path: &Path) -> Result<()> {
-    use std::fs;
+fn restrict_inner(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .with_context(|| format!("chmod 0600 {}", path.display()))
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| io::Error::new(e.kind(), format!("chmod 0600 {}: {e}", path.display())))
 }
 
 #[cfg(windows)]
-fn restrict_inner(path: &Path) -> Result<()> {
-    use anyhow::bail;
+fn restrict_inner(path: &Path) -> io::Result<()> {
     // Derive the current user as DOMAIN\USER (or just USER on machines
     // without a domain). Windows guarantees USERNAME for any
     // interactive session and any service running under a non-SYSTEM
     // identity; for SYSTEM we fall back to the bare name and let
     // icacls resolve via its built-in well-known-SID list.
-    let user =
-        std::env::var("USERNAME").context("USERNAME env var unset; cannot derive ACL principal")?;
+    let user = std::env::var("USERNAME").unwrap_or_default();
     if user.is_empty() {
-        bail!("USERNAME env var is empty; cannot derive ACL principal");
+        return Err(io::Error::other(
+            "USERNAME env var unset or empty; cannot derive ACL principal",
+        ));
     }
     let principal = match std::env::var("USERDOMAIN") {
         Ok(d) if !d.is_empty() => format!("{d}\\{user}"),
@@ -76,7 +68,7 @@ fn restrict_inner(path: &Path) -> Result<()> {
 
     let path_str = path
         .to_str()
-        .ok_or_else(|| anyhow::anyhow!("non-UTF-8 path: {}", path.display()))?;
+        .ok_or_else(|| io::Error::other(format!("non-UTF-8 path: {}", path.display())))?;
 
     // The minimal correct sequence:
     //   /inheritance:r  — break inheritance and drop inherited ACEs,
@@ -94,23 +86,28 @@ fn restrict_inner(path: &Path) -> Result<()> {
         .arg("/grant:r")
         .arg(format!("{principal}:F"))
         .output()
-        .with_context(|| format!("invoke icacls on {}", path.display()))?;
+        .map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("invoke icacls on {}: {e}", path.display()),
+            )
+        })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
-        bail!(
+        return Err(io::Error::other(format!(
             "icacls failed (exit {}) on {}: principal={principal} stderr={stderr} stdout={stdout}",
             output.status.code().unwrap_or(-1),
             path.display()
-        );
+        )));
     }
     Ok(())
 }
 
 #[cfg(not(any(unix, windows)))]
 #[allow(clippy::unnecessary_wraps)]
-fn restrict_inner(_path: &Path) -> Result<()> {
+fn restrict_inner(_path: &Path) -> io::Result<()> {
     // No supported permissions story on other targets (wasm, etc.).
     // The CLI doesn't run there in production; this branch exists
     // so the workspace cross-check builds.
