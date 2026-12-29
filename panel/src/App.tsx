@@ -11,7 +11,10 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col">
       <header className="border-b border-white/10 px-6 py-4 flex items-center justify-between gap-4">
-        <h1 className="text-xl font-semibold tracking-tight">IoT-AtHome</h1>
+        <h1>
+          <img src="/logo-dark.svg" alt="" width={163} height={36} className="h-9 w-auto" />
+          <span className="sr-only">IoT-AtHome</span>
+        </h1>
         <nav className="flex gap-4 text-sm">
           <NavLink to="/" className={linkClass} end>
             Home
