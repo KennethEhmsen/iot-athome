@@ -18,6 +18,10 @@
 //!           no explicit registry call is needed (and as of ABI
 //!           1.3.0 / M5a W1, no host capability for it exists).
 //!
+//!   3. On every command on `cmd.zigbee2mqtt.<friendly>.<entity>`,
+//!      `on_message` publishes the matching `zigbee2mqtt/<friendly>/set`.
+//!      The device answers with a state message, which takes path 2.
+//!
 //! The plugin uses `friendly_name` directly as the device id on
 //! the bus subject; the registry mints + remembers a canonical ULID
 //! internally, available via `iotctl device list`.
@@ -29,13 +33,48 @@
 
 #![forbid(unsafe_code)]
 
+mod command;
 mod state_publisher;
 mod translator;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 use iot_plugin_sdk_rust::exports::iot::plugin_host::runtime::{Guest, Payload, PluginError};
 use iot_plugin_sdk_rust::iot::plugin_host::{log, mqtt};
 
 struct Component;
+
+thread_local! {
+    /// Bus device id → friendly name. Bus subjects are lowercase while
+    /// zigbee2mqtt matches names case-sensitively, so a command for
+    /// `stue-lampe` has to go out as `Stue-Lampe` if that's its name.
+    static FRIENDLY_NAMES: RefCell<HashMap<String, String>> = RefCell::default();
+}
+
+fn remember_name(friendly: &str) {
+    let device = friendly.to_ascii_lowercase();
+    if device != friendly {
+        FRIENDLY_NAMES.with_borrow_mut(|names| names.insert(device, friendly.to_owned()));
+    }
+}
+
+/// Falls back to the id itself, which is right for all-lowercase names. A
+/// mixed-case device is only known once it has reported since startup.
+fn friendly_name(device: &str) -> String {
+    FRIENDLY_NAMES.with_borrow(|names| {
+        names
+            .get(device)
+            .map_or_else(|| device.to_owned(), Clone::clone)
+    })
+}
+
+fn rejected(message: String) -> PluginError {
+    PluginError {
+        code: "command.rejected".into(),
+        message,
+    }
+}
 
 /// The MQTT filter we subscribe to. Must be covered by the manifest's
 /// `capabilities.mqtt.subscribe` allow-list or the host rejects it.
@@ -53,17 +92,21 @@ impl Guest for Component {
         Ok(())
     }
 
-    /// We're MQTT-driven; no bus subscriptions. A bus `on_message`
-    /// arrival would be a host-side bug — log + ignore.
-    fn on_message(
-        subject: String,
-        _iot_type: String,
-        _payload: Payload,
-    ) -> Result<(), PluginError> {
+    /// A command on `cmd.zigbee2mqtt.<device>.<entity>`. The host logs a
+    /// returned error and keeps the plugin running.
+    fn on_message(subject: String, _iot_type: String, payload: Payload) -> Result<(), PluginError> {
+        let (device, entity) = command::parse_subject(&subject)
+            .ok_or_else(|| rejected("expected cmd.zigbee2mqtt.<device>.<entity>".to_owned()))?;
+        let action = command::parse_action(&payload).map_err(rejected)?;
+        let body = command::set_body(entity, &action)
+            .ok_or_else(|| rejected(format!("`{action}` on `{entity}` is not supported")))?;
+
+        let topic = format!("zigbee2mqtt/{}/set", friendly_name(device));
+        mqtt::publish(&topic, &body.as_bytes().to_vec(), false)?;
         log::emit(
-            log::Level::Warn,
+            log::Level::Info,
             "zigbee2mqtt-adapter",
-            &format!("unexpected bus on_message on subject={subject}"),
+            &format!("{subject}: {action} -> {topic}"),
         );
         Ok(())
     }
@@ -102,6 +145,8 @@ impl Guest for Component {
             );
             return Ok(());
         }
+
+        remember_name(friendly);
 
         // 3. Publish one EntityState per recognised key. Each bus
         // publish is capability-checked against

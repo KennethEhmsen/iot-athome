@@ -6,33 +6,57 @@ engine recognises:
 
 | File | Trigger family | Demonstrates |
 |------|---------------|--------------|
-| `kitchen-fan-hot.yaml` | `device.>` (M3) | Sensor-state → command publish, with a CEL `when` clause |
+| `kitchen-fan-hot.yaml` | `device.>` (M3) | Sensor-state → device command, with a CEL `when` clause |
 | `lights-on-by-intent.yaml` | `command.intent.>` (M5b W5) | Voice-or-UI intent → device command. Mirror of how `iot-voice send "turn on the kitchen light"` makes a real bulb light up. |
 | `cancel-on-intent.yaml` | `command.intent.>` (M5b W5) | System-cancel intent → broadcast a stop signal on `cmd.system.cancel` |
 
 ## Loading
 
-The engine's config (see `iot-automation`'s default in `iot-config`) points at
-a rules directory; drop a YAML file in there and restart:
+The engine reads every `*.yaml` in its rules directory at startup
+(`/var/lib/iotathome/rules`, or `IOT_RULES_DIR`). A rule that doesn't
+compile is logged and skipped. Install one and restart:
 
 ```sh
-mkdir -p /var/lib/iotathome/rules
-cp examples/rules/lights-on-by-intent.yaml /var/lib/iotathome/rules/
+iotctl rule add examples/rules/lights-on-by-intent.yaml
 systemctl restart iot-automation
 ```
 
-For dev: `cargo run -p iot-automation -- --rules-dir examples/rules` (or
-whatever the binary's flag is — check `iot-automation --help`).
+The engine needs a bus connection (`bus` in the config files, or
+`IOT_BUS__URL`, `IOT_BUS__CA_PATH`, `IOT_BUS__CLIENT_CERT_PATH`,
+`IOT_BUS__CLIENT_KEY_PATH` and `IOT_BUS__PUBLISHER`) and exits without one.
+`iot-plugin-host` takes the same settings.
+
+## Commanding a device
+
+Publish on `cmd.<plugin>.<device>.<entity>` with an `action`. For Zigbee
+devices, `<device>` is the zigbee2mqtt friendly name in lowercase, and the
+supported entity is `switch`, with the actions `on`, `off` and `toggle`:
+
+```yaml
+actions:
+  - !publish
+    subject: cmd.zigbee2mqtt.kitchen-bulb.switch
+    iot_type: iot.device.v1.Command
+    payload: { action: "on" }
+```
+
+Use friendly names made of letters, digits, `-` and `_`. The result comes
+back as `true`/`false` on `device.zigbee2mqtt.kitchen-bulb.switch.state`.
+
+To use values from the trigger, write `payload_template` instead of
+`payload`: JSON where strings may contain `{{trigger}}` or
+`{{payload.<path>}}`. A string that is only a placeholder keeps the value's
+type, so `"{{payload.value}}"` can become a number.
 
 ## Testing one before deploying
 
 ```sh
-iotctl rule test --rule examples/rules/lights-on-by-intent.yaml \
-  --trigger 'command.intent.lights.on' \
+iotctl rule test examples/rules/lights-on-by-intent.yaml \
+  --subject 'command.intent.lights.on' \
   --payload '{"domain":"lights","verb":"on","args":{"target":"kitchen"},"raw":"turn on the kitchen light","confidence":0.95}'
 ```
 
-`iotctl rule test` exercises the same dispatch path the engine uses
+`iotctl rule test` evaluates the rule and prints what it would publish,
 without touching the bus — fast iteration on rule YAML before commit.
 
 ## Sending a test intent end-to-end

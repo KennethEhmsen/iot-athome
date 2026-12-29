@@ -50,3 +50,6 @@ sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time"] }
 tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"

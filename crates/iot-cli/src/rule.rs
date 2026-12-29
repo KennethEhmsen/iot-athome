@@ -15,6 +15,7 @@ use clap::Subcommand;
 
 use iot_automation::expr;
 use iot_automation::rule::{RawAction, Rule};
+use iot_automation::template::interpolate;
 
 /// Default rules directory. Kept in sync with the automation engine's
 /// own default — both services read the same path.
@@ -209,13 +210,18 @@ fn test(rule_path: &Path, subject_override: Option<&str>, payload: &str) -> Resu
                         subject: s,
                         iot_type,
                         payload: p,
+                        payload_template,
                     } => {
+                        let rendered = payload_template
+                            .as_ref()
+                            .map(|t| t.render(&subject, &payload_json));
                         println!(
                             "  publish → {s} (iot-type={iot_type}, payload={})",
-                            serde_json::to_string(p).unwrap_or_default()
+                            rendered.as_ref().unwrap_or(p)
                         );
                     }
                     RawAction::Log { level, message } => {
+                        let message = interpolate(message, &subject, &payload_json);
                         println!("  log     → {level}: {message}");
                     }
                 }
@@ -250,7 +256,7 @@ triggers:
 when: "payload.value > 25"
 actions:
   - !publish
-    subject: cmd.zigbee2mqtt.kitchen-fan.on
+    subject: cmd.zigbee2mqtt.kitchen-fan.switch
     iot_type: iot.device.v1.Command
 "#;
 

@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bus_router;
 pub mod capabilities;
 pub mod component;
 pub mod manifest;
@@ -35,6 +36,10 @@ pub struct Config {
     /// Directory scanned for installed plugins.
     #[serde(default = "default_plugin_dir")]
     pub plugin_dir: String,
+    /// NATS connection. Without it plugins still load, but their
+    /// `bus::publish` calls dry-run and no command reaches them.
+    #[serde(default)]
+    pub bus: Option<iot_bus::Config>,
     /// MQTT broker this host connects to on startup. When present,
     /// plugins declaring `capabilities.mqtt.*` get a live broker
     /// handle; when absent, those plugins still load but their
@@ -247,6 +252,18 @@ pub async fn run(cfg: Config) -> Result<()> {
         "iot-plugin-host starting"
     );
 
+    // A configured bus that can't be reached is fatal: without it no state
+    // leaves the plugins and no command reaches them, so exit and let the
+    // service manager retry rather than run a host that looks healthy.
+    let bus = if let Some(bus_cfg) = cfg.bus.clone() {
+        let bus = Bus::connect(bus_cfg).await.context("connect bus")?;
+        info!("connected to bus");
+        Some(bus)
+    } else {
+        tracing::warn!("no bus configured — plugin state and commands are not delivered");
+        None
+    };
+
     // Connect the shared MQTT broker up-front (before any plugins
     // spawn), so every plugin's init() that calls `mqtt::subscribe`
     // sees a live router + client. `None` is a valid outcome — hosts
@@ -277,6 +294,7 @@ pub async fn run(cfg: Config) -> Result<()> {
     // CrashTracker, and eventually its DLQ marker. The host binary's
     // role is just to spawn them and wait for ctrl-c.
     let bindings = HostBindings {
+        bus,
         mqtt,
         ..HostBindings::default()
     };

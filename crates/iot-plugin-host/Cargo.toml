@@ -66,3 +66,10 @@ tempfile = "3.14"
 # Broker integration test spins a Mosquitto 2.x container with an
 # inline anonymous-enabling config.
 testcontainers.workspace = true
+# Rule-to-bulb test: the real rule engine, and a throwaway CA because the
+# bus client only speaks mTLS.
+iot-automation = { path = "../iot-automation" }
+rcgen = { version = "0.13", default-features = false, features = ["pem", "crypto", "ring"] }
+async-nats.workspace = true
+prost.workspace = true
+prost-types.workspace = true
