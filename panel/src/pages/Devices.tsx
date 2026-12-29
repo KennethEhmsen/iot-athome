@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { listDevices, type Device } from "../api/devices";
 import { openStream, parseSubject, type StreamClient, type StreamStatus } from "../api/stream";
+import { SwitchToggle } from "../components/SwitchToggle";
 import { Icon } from "../icons/Icon";
 import { deviceIcon, entityIcon } from "../icons/entityIcon";
 import { getAccessToken, OIDC_ENABLED } from "../auth/oidc";
@@ -106,7 +107,12 @@ export default function Devices() {
       )}
       <ul className="space-y-2">
         {devices.map((d) => (
-          <DeviceRow key={d.id} device={d} values={liveValues(live, d)} />
+          <DeviceRow
+            key={d.id}
+            device={d}
+            values={liveValues(live, d)}
+            online={status === "open"}
+          />
         ))}
       </ul>
     </section>
@@ -116,11 +122,19 @@ export default function Devices() {
 function DeviceRow({
   device,
   values,
+  online,
 }: {
   device: Device;
   values: Record<string, EntityValue> | undefined;
+  /** Whether the stream is open; without it a switch can't confirm anything. */
+  online: boolean;
 }) {
-  const entries = values ? Object.entries(values).sort(([a], [b]) => a.localeCompare(b)) : [];
+  const name = device.label || device.model || device.id;
+  const switchValue = values?.switch?.value;
+  const hasSwitch = typeof switchValue === "boolean";
+  const entries = Object.entries(values ?? {})
+    .filter(([key]) => !(hasSwitch && key === "switch"))
+    .sort(([a], [b]) => a.localeCompare(b));
   return (
     <li className="rounded-lg bg-white/5 border border-white/10 p-3 space-y-2">
       <div className="flex items-center gap-3">
@@ -128,7 +142,7 @@ function DeviceRow({
         <span className="hidden sm:inline text-xs text-white/40 font-mono">
           {device.id.slice(0, 8)}
         </span>
-        <span className="font-medium">{device.label || device.model || device.id}</span>
+        <span className="font-medium">{name}</span>
         <Link
           to={`/devices/${device.id}/history`}
           className="text-xs text-white/50 hover:text-white/90 underline-offset-2 hover:underline"
@@ -136,7 +150,12 @@ function DeviceRow({
         >
           history
         </Link>
-        <span className="ml-auto text-xs text-white/40">{device.integration}</span>
+        <span className={`ml-auto text-xs text-white/40 ${hasSwitch ? "hidden sm:inline" : ""}`}>
+          {device.integration}
+        </span>
+        {hasSwitch && (
+          <SwitchToggle deviceId={device.id} name={name} on={switchValue} disabled={!online} />
+        )}
       </div>
       {entries.length > 0 && (
         <ul className="flex flex-wrap gap-2 pt-1">
@@ -158,7 +177,7 @@ function DeviceRow({
           })}
         </ul>
       )}
-      {device.capabilities.length > 0 && entries.length === 0 && (
+      {device.capabilities.length > 0 && !values && (
         <ul className="flex flex-wrap gap-1 pt-1">
           {device.capabilities.map((c) => (
             <li

@@ -351,7 +351,7 @@ pub async fn get_device_history(
 
 // ---------- Error translation ----------
 
-fn grpc_to_api(status: &tonic::Status) -> (StatusCode, Json<ApiError>) {
+pub(crate) fn grpc_to_api(status: &tonic::Status) -> (StatusCode, Json<ApiError>) {
     let http = match status.code() {
         tonic::Code::NotFound => StatusCode::NOT_FOUND,
         tonic::Code::InvalidArgument => StatusCode::BAD_REQUEST,
@@ -370,7 +370,7 @@ fn grpc_to_api(status: &tonic::Status) -> (StatusCode, Json<ApiError>) {
     )
 }
 
-fn internal(msg: &str) -> (StatusCode, Json<ApiError>) {
+pub(crate) fn internal(msg: &str) -> (StatusCode, Json<ApiError>) {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(ApiError {

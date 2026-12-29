@@ -188,7 +188,7 @@ struct Jwk {
     e: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Claims {
     pub sub: String,
     pub exp: i64,
@@ -200,20 +200,22 @@ pub struct Claims {
     pub email: Option<String>,
 }
 
-/// Axum middleware: validate Bearer token on every request.
+/// Axum middleware: validate Bearer token on every request. Handlers can
+/// read the caller's [`Claims`] from the request extensions.
 pub async fn bearer_middleware(
     State(state): State<crate::state::AppState>,
-    req: Request<Body>,
+    mut req: Request<Body>,
     next: Next,
 ) -> Result<Response, StatusCode> {
     let Some(verifier) = state.verifier.as_ref() else {
         return Ok(next.run(req).await);
     };
     let token = extract_bearer(req.headers()).ok_or(StatusCode::UNAUTHORIZED)?;
-    verifier.verify(&token).await.map_err(|e| {
+    let claims = verifier.verify(&token).await.map_err(|e| {
         warn!(error = %e, "bearer rejected");
         e.status()
     })?;
+    req.extensions_mut().insert(claims);
     Ok(next.run(req).await)
 }
 

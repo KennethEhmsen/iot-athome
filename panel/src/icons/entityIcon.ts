@@ -28,6 +28,8 @@ export function entityIcon(key: string, value?: unknown): IconName | null {
           : "contact-sensor";
     case "state": // rtl_433 "open"/"closed"; other adapters may reuse the key
       return value === "open" ? "door-open" : value === "closed" ? "door-closed" : null;
+    case "switch": // zigbee2mqtt doesn't tell us whether it's a bulb or a plug
+      return "light";
     case "battery":
       return typeof value === "number" && value <= LOW_BATTERY_PERCENT ? "battery-low" : "battery";
     case "battery_ok": // rtl_433: 0 means replace the battery
