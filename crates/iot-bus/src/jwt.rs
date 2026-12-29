@@ -100,6 +100,17 @@ pub struct UserNatsClaims {
     /// Sub permissions.
     #[serde(rename = "sub")]
     pub subscribe: Permissions,
+    /// Max subscriptions, `-1` = unlimited. The server reads a missing
+    /// value as 0, which refuses every subscription.
+    #[serde(default)]
+    pub subs: i64,
+    /// Max in-flight data bytes, `-1` = unlimited.
+    #[serde(default)]
+    pub data: i64,
+    /// Max publish payload bytes, `-1` = unlimited. The server reads a
+    /// missing value as 0, which refuses every non-empty publish.
+    #[serde(default)]
+    pub payload: i64,
     /// Claim type; NATS 2.x uses `"user"` here.
     #[serde(rename = "type")]
     pub type_: String,
@@ -111,6 +122,48 @@ pub struct UserNatsClaims {
 pub struct Permissions {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny: Vec<String>,
+}
+
+impl Permissions {
+    /// Allow exactly `subjects`. NATS treats an empty allow-list as "allow
+    /// everything", so an empty list becomes an explicit deny-all.
+    fn allow_only(subjects: &[String]) -> Self {
+        Self {
+            allow: subjects.to_vec(),
+            deny: if subjects.is_empty() {
+                vec![">".to_owned()]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+}
+
+/// NATS operator-claims payload: the self-signed root of the trust chain,
+/// and what nats-server's `operator:` directive expects.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OperatorClaims {
+    /// Operator public key (`O…`); same as `sub`, the token is self-signed.
+    pub iss: String,
+    /// Operator public key (`O…`).
+    pub sub: String,
+    /// Issued-at unix seconds.
+    pub iat: u64,
+    /// Display name.
+    pub name: String,
+    /// NATS-specific claim block.
+    pub nats: OperatorNatsClaims,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OperatorNatsClaims {
+    /// Claim type — always `"operator"`.
+    #[serde(rename = "type")]
+    pub type_: String,
+    /// Claim schema version — 2 at time of writing.
+    pub version: u32,
 }
 
 /// NATS account-claims payload. Minimum surface we need for dev
@@ -176,6 +229,20 @@ pub struct AccountLimits {
     pub consumer: i64,
 }
 
+impl AccountLimits {
+    /// Limits for the system account, which must not have JetStream.
+    #[must_use]
+    pub fn system() -> Self {
+        Self {
+            mem_storage: 0,
+            disk_storage: 0,
+            streams: 0,
+            consumer: 0,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for AccountLimits {
     fn default() -> Self {
         // Mirrors deploy/compose/nats/nats.conf's single-account
@@ -195,6 +262,40 @@ impl Default for AccountLimits {
             consumer: -1,
         }
     }
+}
+
+/// Encode and sign a claims payload: `header.payload.signature`, each
+/// base64url without padding.
+fn sign_claims(signer: &nkeys::KeyPair, claims: &impl Serialize) -> Result<String, JwtError> {
+    let header_b64 = B64URL.encode(br#"{"typ":"JWT","alg":"ed25519-nkey"}"#);
+    let payload_b64 = B64URL.encode(serde_json::to_vec(claims)?);
+    let signing_input = format!("{header_b64}.{payload_b64}");
+    let sig_b64 = B64URL.encode(signer.sign(signing_input.as_bytes())?);
+    Ok(format!("{signing_input}.{sig_b64}"))
+}
+
+/// Issue the self-signed operator JWT nats-server's `operator:` directive
+/// loads. The bare public key is not enough: the server would try to open
+/// it as a file.
+///
+/// # Errors
+/// Serialisation of the payload, or signing failure from the nkeys crate.
+pub fn issue_operator_jwt(
+    operator: &nkeys::KeyPair,
+    name: &str,
+    iat: u64,
+) -> Result<String, JwtError> {
+    let claims = OperatorClaims {
+        iss: operator.public_key(),
+        sub: operator.public_key(),
+        iat,
+        name: name.to_owned(),
+        nats: OperatorNatsClaims {
+            type_: "operator".to_owned(),
+            version: 2,
+        },
+    };
+    sign_claims(operator, &claims)
 }
 
 /// Issue a NATS user JWT.
@@ -238,30 +339,17 @@ pub fn issue_user_jwt(
         jti: jti.to_owned(),
         name: name.to_owned(),
         nats: UserNatsClaims {
-            publish: Permissions {
-                allow: acl.allow_pub.clone(),
-            },
-            subscribe: Permissions {
-                allow: acl.allow_sub.clone(),
-            },
+            publish: Permissions::allow_only(&acl.allow_pub),
+            subscribe: Permissions::allow_only(&acl.allow_sub),
+            subs: -1,
+            data: -1,
+            payload: -1,
             type_: "user".to_owned(),
             version: 2,
         },
     };
 
-    // Header + payload, each base64url(no-pad)-encoded.
-    let header = br#"{"typ":"JWT","alg":"ed25519-nkey"}"#;
-    let header_b64 = B64URL.encode(header);
-    let payload = serde_json::to_vec(&claims)?;
-    let payload_b64 = B64URL.encode(payload);
-
-    // Sign "header.payload" with the account seed — ed25519 under
-    // the hood per the nkeys wire contract.
-    let signing_input = format!("{header_b64}.{payload_b64}");
-    let sig = issuer.sign(signing_input.as_bytes())?;
-    let sig_b64 = B64URL.encode(sig);
-
-    Ok(format!("{signing_input}.{sig_b64}"))
+    sign_claims(issuer, &claims)
 }
 
 /// Issue a NATS account JWT.
@@ -295,16 +383,7 @@ pub fn issue_account_jwt(
         },
     };
 
-    let header = br#"{"typ":"JWT","alg":"ed25519-nkey"}"#;
-    let header_b64 = B64URL.encode(header);
-    let payload = serde_json::to_vec(&claims)?;
-    let payload_b64 = B64URL.encode(payload);
-
-    let signing_input = format!("{header_b64}.{payload_b64}");
-    let sig = operator.sign(signing_input.as_bytes())?;
-    let sig_b64 = B64URL.encode(sig);
-
-    Ok(format!("{signing_input}.{sig_b64}"))
+    sign_claims(operator, &claims)
 }
 
 /// Format a NATS credentials-file blob containing a user JWT + user
@@ -635,10 +714,11 @@ mod tests {
             jti: "abcd".into(),
             name: "x".into(),
             nats: UserNatsClaims {
-                publish: Permissions {
-                    allow: vec!["a.>".into()],
-                },
-                subscribe: Permissions::default(),
+                publish: Permissions::allow_only(&["a.>".into()]),
+                subscribe: Permissions::allow_only(&[]),
+                subs: -1,
+                data: -1,
+                payload: -1,
                 type_: "user".into(),
                 version: 2,
             },
@@ -646,6 +726,9 @@ mod tests {
         let s = serde_json::to_string(&claims).unwrap();
         // Check on-wire field names match NATS conventions.
         assert!(s.contains(r#""pub":{"allow":["a.>"]}"#));
+        assert!(s.contains(r#""sub":{"deny":[">"]}"#));
+        assert!(s.contains(r#""subs":-1"#));
+        assert!(s.contains(r#""payload":-1"#));
         assert!(s.contains(r#""type":"user""#));
         assert!(s.contains(r#""version":2"#));
         assert!(s.contains(r#""exp":100"#));

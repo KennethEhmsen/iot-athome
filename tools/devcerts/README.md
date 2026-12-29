@@ -12,6 +12,7 @@ just certs-reset   # wipe and re-mint
 The script generates:
 
 - `generated/ca/` — dev root CA.
+- `generated/nats/` — also holds the NATS trust root (`operator.nk`, `iot-account.nk`) and `creds/<service>.creds`, the bus login for each service. Creds last 90 days; `just certs` renews them, and running services pick up the new file when they reconnect. See [ADR-0016](../../docs/adr/0016-nats-service-credentials.md).
 - `generated/<component>/` — per-service key + cert (NATS, Mosquitto, Gateway, Registry, Envoy, Panel, client).
 
 All SANs include `localhost` and `127.0.0.1` so dev tools work without `/etc/hosts` fuss. Component DNS names resolve via docker-compose's service names.

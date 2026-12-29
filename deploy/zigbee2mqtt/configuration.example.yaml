@@ -1,0 +1,30 @@
+# Zigbee2MQTT for the dev stack with a Sonoff ZBDongle-E.
+# Copy to <zigbee2mqtt>/data/configuration.yaml and change the lines marked
+# CHANGE. Full walkthrough: docs/runbooks/zigbee-sonoff.md
+
+version: 5
+
+mqtt:
+  base_topic: zigbee2mqtt # the adapter plugin listens on this
+  server: mqtts://localhost:8884
+  # CHANGE: absolute paths to this repo. Forward slashes work on Windows.
+  ca: D:/Projects/IoT-AtHome/tools/devcerts/generated/ca/ca.crt
+  cert: D:/Projects/IoT-AtHome/tools/devcerts/generated/zigbee2mqtt/zigbee2mqtt.crt
+  key: D:/Projects/IoT-AtHome/tools/devcerts/generated/zigbee2mqtt/zigbee2mqtt.key
+
+serial:
+  port: COM4 # CHANGE: Device Manager > Ports (COM & LPT)
+  adapter: ember # ZBDongle-E. The older ZBDongle-P needs zstack.
+  baudrate: 115200
+  rtscts: false
+
+frontend:
+  enabled: true
+  host: 127.0.0.1 # no login, so keep it on this machine
+  port: 8099 # the default 8080 is taken by Keycloak
+
+advanced:
+  # Generated on first start and written back here.
+  network_key: GENERATE
+  pan_id: GENERATE
+  ext_pan_id: GENERATE

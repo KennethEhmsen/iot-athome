@@ -12,8 +12,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod creds;
 pub mod jetstream;
 pub mod jwt;
+pub mod secfile;
 
 use async_nats::HeaderMap;
 use iot_proto::headers::{
@@ -70,23 +72,29 @@ impl Config {
     /// * `IOT_BUS_COMPONENT` — subdir under the certs root for this caller's
     ///   client cert. Defaults to `client` (the shared dev client identity).
     /// * `IOT_NATS_CREDS` — path to a NATS `.creds` file with a user JWT +
-    ///   nkey seed. When set, `Bus::connect` uses it for decentralized-auth
-    ///   handshake (M5a W1). When unset, the connection is mTLS-only.
+    ///   nkey seed. Defaults to `<certs root>/nats/creds/<publisher>.creds`
+    ///   (written by `just certs`) when that file exists; otherwise the
+    ///   connection is mTLS-only.
     #[must_use]
     pub fn from_env(publisher: impl Into<String>) -> Self {
+        let publisher = publisher.into();
         let dev_root = std::env::var("IOT_DEV_CERTS_ROOT")
             .unwrap_or_else(|_| "./tools/devcerts/generated".into());
         let component = std::env::var("IOT_BUS_COMPONENT").unwrap_or_else(|_| "client".into());
         let dev = std::path::PathBuf::from(&dev_root);
         let creds_path = std::env::var("IOT_NATS_CREDS")
             .ok()
-            .map(std::path::PathBuf::from);
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                let path = dev.join(format!("nats/creds/{publisher}.creds"));
+                path.is_file().then_some(path)
+            });
         Self {
             url: std::env::var("IOT_NATS_URL").unwrap_or_else(|_| "tls://127.0.0.1:4222".into()),
             ca_path: dev.join("ca").join("ca.crt"),
             client_cert_path: dev.join(&component).join(format!("{component}.crt")),
             client_key_path: dev.join(&component).join(format!("{component}.key")),
-            publisher: publisher.into(),
+            publisher,
             creds_path,
         }
     }
@@ -104,33 +112,44 @@ impl Bus {
     /// credentials.
     ///
     /// When `cfg.creds_path` is set, the JWT + nkey seed in that
-    /// file are added to the connect options so the broker can
-    /// validate the user against its operator-signed account JWT
-    /// (M5a W1). When unset, only mTLS authenticates the
-    /// connection — the pre-M5a dev path.
+    /// file authenticate the user against the broker's
+    /// operator-signed account JWT (M5a W1). When unset, only mTLS
+    /// authenticates the connection — the pre-M5a dev path.
+    ///
+    /// The file is read again on every reconnect. The broker drops a
+    /// connection when its JWT expires, so renewing the file is
+    /// enough to keep a running service connected.
     ///
     /// # Errors
+    /// `BusError::Creds` when the creds file can't be read,
     /// `BusError::Connect` for TLS handshake failure, JWT-rejection
     /// from the broker, or unreachable URL.
     #[instrument(skip(cfg), fields(publisher = %cfg.publisher, url = %cfg.url))]
     pub async fn connect(cfg: Config) -> Result<Self, BusError> {
-        let mut opts = async_nats::ConnectOptions::new()
+        let opts = if let Some(path) = cfg.creds_path.clone() {
+            // Checked up front so a bad path fails with its name instead
+            // of as an opaque authentication error.
+            creds::Creds::load(&path)?;
+            tracing::info!(creds = %path.display(), "bus: using NATS user JWT credentials");
+            async_nats::ConnectOptions::with_auth_callback(move |nonce| {
+                let path = path.clone();
+                async move {
+                    creds::Creds::load(&path)
+                        .and_then(|c| c.sign_nonce(&nonce))
+                        .map_err(async_nats::AuthError::new)
+                }
+            })
+        } else {
+            async_nats::ConnectOptions::new()
+        };
+
+        let client = opts
             .add_root_certificates(cfg.ca_path.clone())
             .add_client_certificate(cfg.client_cert_path.clone(), cfg.client_key_path.clone())
             .require_tls(true)
-            .name(cfg.publisher.clone());
-
-        if let Some(creds) = cfg.creds_path.as_ref() {
-            // Wraps a future internally — must `.await`. Failures
-            // here surface as `ConnectError::Authentication`.
-            opts = opts.credentials_file(creds).await?;
-            tracing::info!(
-                creds = %creds.display(),
-                "bus: using NATS user JWT credentials"
-            );
-        }
-
-        let client = opts.connect(&cfg.url).await?;
+            .name(cfg.publisher.clone())
+            .connect(&cfg.url)
+            .await?;
 
         Ok(Self {
             client,

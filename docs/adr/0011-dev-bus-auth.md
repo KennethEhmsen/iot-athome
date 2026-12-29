@@ -68,4 +68,6 @@ The retirement landed in **M5a W1** (post-`v0.4.0-m4`), later than the originall
 
 The post-supersession dev path is therefore: `mint.sh` produces both mTLS bundle + JWT trust root → `just dev` boots the compose stack with the broker in operator-JWT mode → `iotctl plugin install` mints a per-plugin user JWT for each plugin → the runtime connects with mTLS + JWT.
 
+**Correction (2026-12-29):** this path never worked as shipped. `resolver.conf` named the operator's public key where nats-server needs an operator JWT, so the broker did not start, and services outside the plugin installer had no credentials. [ADR-0016](0016-nats-service-credentials.md) covers the fix.
+
 The two-step retirement (crypto then wiring) is reflected in the M5 plan's M5a/M5b split — a pattern the M4 retro flagged (don't ship "scaffolds claiming to be plugins") and one we deliberately repeated for honesty rather than backdating the ADR closure.

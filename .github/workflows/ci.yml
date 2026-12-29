@@ -156,10 +156,11 @@ jobs:
           bash ./tools/devcerts/mint.sh
           docker compose -f deploy/compose/dev-stack.yml up -d nats mosquitto
           # Wait for readiness. NATS 8222 is plaintext monitoring.
-          for i in $(seq 1 30); do
-            curl -sf http://localhost:8222/healthz && break
-            sleep 1
-          done
+          curl -sf --retry 30 --retry-delay 1 --retry-all-errors http://localhost:8222/healthz
+          # mTLS + JWT round-trip with the creds mint.sh just wrote.
+          cargo run --quiet -p iot-cli --bin iotctl -- ping
+          docker exec iot-mosquitto mosquitto_pub -h localhost -p 8884 -t ci/ping -m ok \
+            --cafile /mosquitto/ca/ca.crt --cert /mosquitto/certs/mosquitto.crt --key /mosquitto/certs/mosquitto.key
       - name: integration tests
         run: cargo test --workspace --test '*' -- --test-threads=1
       - name: teardown
