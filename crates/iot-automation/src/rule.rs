@@ -10,10 +10,10 @@
 //!   - device.zigbee2mqtt.kitchen-temp.temperature.state
 //! when: "payload.value > 25"
 //! actions:
-//!   - publish:
-//!       subject: cmd.zigbee2mqtt.kitchen-fan.on
-//!       iot_type: iot.device.v1.Command
-//!       payload: {}
+//!   - !publish
+//!     subject: cmd.zigbee2mqtt.kitchen-fan.switch
+//!     iot_type: iot.device.v1.Command
+//!     payload: { action: "on" }
 //! idempotency: "{{trigger}}:{{payload.at}}"
 //! ```
 //!
@@ -21,13 +21,14 @@
 //! a pre-bound `Expr`. Evaluation is a per-message function of
 //! `(compiled_when, payload)` — the parser never runs on the hot path.
 //!
-//! This module covers the parse-and-validate surface only; the engine
-//! loop that subscribes to triggers + fires actions lands in W2.2.
+//! This module covers the parse-and-validate surface only; see
+//! [`crate::engine`] for the loop that fires the actions.
 
 use serde::Deserialize;
 use thiserror::Error;
 
 use crate::expr::{self, Expr};
+use crate::template::PayloadTemplate;
 
 /// Errors from loading / compiling a rule file.
 #[derive(Debug, Error)]
@@ -69,7 +70,11 @@ pub struct RawRule {
 }
 
 /// Action the rule emits when `when` passes.
+///
+/// Unknown fields are rejected: a misspelt `payload` would otherwise
+/// publish an empty command.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum RawAction {
     /// Publish on the bus.
     #[serde(rename = "publish")]
@@ -81,6 +86,10 @@ pub enum RawAction {
         /// time; `{}` is a valid empty-payload default.
         #[serde(default = "default_payload")]
         payload: serde_json::Value,
+        /// JSON with `{{payload.<path>}}` / `{{trigger}}` placeholders
+        /// inside its strings. Takes the place of `payload` when set.
+        #[serde(default)]
+        payload_template: Option<PayloadTemplate>,
     },
     /// Structured log line — useful for dry-runs + test rules.
     #[serde(rename = "log")]
@@ -178,6 +187,35 @@ impl Rule {
     }
 }
 
+/// Load every `*.yaml` rule in `dir`, sorted by id.
+///
+/// A rule that doesn't compile is logged and skipped, so one bad file
+/// can't stop the others. A missing directory means no rules.
+///
+/// # Errors
+/// The directory exists but can't be read.
+pub fn load_dir(dir: &std::path::Path) -> std::io::Result<Vec<Rule>> {
+    if !dir.exists() {
+        tracing::warn!(dir = %dir.display(), "rules directory does not exist — no rules loaded");
+        return Ok(Vec::new());
+    }
+    let mut rules = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("yaml") {
+            continue;
+        }
+        match Rule::from_file(&path) {
+            Ok(rule) => rules.push(rule),
+            Err(e) => {
+                tracing::error!(path = %path.display(), error = %e, "skipping invalid rule");
+            }
+        }
+    }
+    rules.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(rules)
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
@@ -191,7 +229,7 @@ triggers:
 when: "payload.value > 25"
 actions:
   - !publish
-    subject: cmd.zigbee2mqtt.kitchen-fan.on
+    subject: cmd.zigbee2mqtt.kitchen-fan.switch
     iot_type: iot.device.v1.Command
 "#;
 
@@ -205,7 +243,7 @@ actions:
             RawAction::Publish {
                 subject, iot_type, ..
             } => {
-                assert_eq!(subject, "cmd.zigbee2mqtt.kitchen-fan.on");
+                assert_eq!(subject, "cmd.zigbee2mqtt.kitchen-fan.switch");
                 assert_eq!(iot_type, "iot.device.v1.Command");
             }
             RawAction::Log { .. } => panic!("expected Publish action, got Log"),
@@ -226,6 +264,51 @@ actions:
         let rule = Rule::from_yaml(KITCHEN_FAN).expect("parse");
         assert!(rule.triggers_on("device.zigbee2mqtt.kitchen-temp.temperature.state"));
         assert!(!rule.triggers_on("device.zigbee2mqtt.livingroom-temp.temperature.state"));
+    }
+
+    #[test]
+    fn shipped_examples_all_load_with_a_payload() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rules");
+        let files = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension() == Some("yaml".as_ref()))
+            .count();
+        let rules = load_dir(&dir).unwrap();
+        assert_eq!(rules.len(), files, "every example compiles");
+        for rule in &rules {
+            for action in &rule.actions {
+                if let RawAction::Publish {
+                    payload,
+                    payload_template,
+                    ..
+                } = action
+                {
+                    assert!(
+                        payload_template.is_some() || *payload != default_payload(),
+                        "{} publishes an empty command",
+                        rule.id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn load_dir_skips_invalid_rules_and_tolerates_missing_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("good.yaml"), KITCHEN_FAN).unwrap();
+        std::fs::write(dir.path().join("bad.yaml"), "id: x").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "not a rule").unwrap();
+        assert_eq!(load_dir(dir.path()).unwrap().len(), 1);
+        assert!(load_dir(&dir.path().join("nope")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_unknown_action_field_and_malformed_template() {
+        let typo = format!("{KITCHEN_FAN}    body: {{}}\n");
+        assert!(matches!(Rule::from_yaml(&typo), Err(RuleError::Yaml(_))));
+        let bad = format!("{KITCHEN_FAN}    payload_template: '{{\"action\": on}}'\n");
+        assert!(matches!(Rule::from_yaml(&bad), Err(RuleError::Yaml(_))));
     }
 
     #[test]

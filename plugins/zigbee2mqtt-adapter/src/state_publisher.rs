@@ -14,7 +14,7 @@ use iot_proto_core::iot::device::v1::EntityState;
 use iot_proto_core::Ulid;
 use prost::Message as _;
 
-use crate::translator::known_entity_keys;
+use crate::translator::{canonical_entity, known_entity_keys};
 
 /// Fully-qualified Protobuf type name used in the `iot-type` bus
 /// header. Matches the real iot-proto package on the decoder side.
@@ -29,16 +29,19 @@ pub fn publish_all(device_id_ulid: &str, friendly: &str, payload: &serde_json::V
 
     for key in known_entity_keys(obj.keys().map(String::as_str)) {
         let Some(value) = obj.get(&key) else { continue };
-        let subject = format!("device.zigbee2mqtt.{device_id_lc}.{key}.state");
+        let Some((entity, value)) = canonical_entity(&key, value) else {
+            continue;
+        };
+        let subject = format!("device.zigbee2mqtt.{device_id_lc}.{entity}.state");
 
         let state = EntityState {
             device_id: Some(Ulid {
                 value: device_id_ulid.to_owned(),
             }),
             entity_id: Some(Ulid {
-                value: format!("{friendly}::{key}"),
+                value: format!("{friendly}::{entity}"),
             }),
-            value: Some(json_to_prost(value.clone())),
+            value: Some(json_to_prost(value)),
             at: Some(current_timestamp()),
             schema_version: 1,
         };
@@ -49,10 +52,7 @@ pub fn publish_all(device_id_ulid: &str, friendly: &str, payload: &serde_json::V
             Err(e) => log::emit(
                 log::Level::Warn,
                 "zigbee2mqtt-adapter",
-                &format!(
-                    "bus.publish failed on {subject}: {}: {}",
-                    e.code, e.message
-                ),
+                &format!("bus.publish failed on {subject}: {}: {}", e.code, e.message),
             ),
         }
     }

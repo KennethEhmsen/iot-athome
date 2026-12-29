@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { listDevices, type Device } from "../api/devices";
 import { openStream, parseSubject, type StreamClient, type StreamStatus } from "../api/stream";
+import { Icon } from "../icons/Icon";
+import { deviceIcon, entityIcon } from "../icons/entityIcon";
 import { getAccessToken, OIDC_ENABLED } from "../auth/oidc";
 
 interface EntityValue {
@@ -10,6 +12,16 @@ interface EntityValue {
 }
 
 type LiveMap = Record<string, Record<string, EntityValue>>;
+
+const liveKey = (plugin: string, deviceToken: string) => `${plugin}/${deviceToken}`.toLowerCase();
+
+/**
+ * Adapters publish under their own device name, which the registry stores as
+ * `external_id`; older publishers use the registry id.
+ */
+function liveValues(live: LiveMap, d: Device) {
+  return live[liveKey(d.integration, d.external_id)] ?? live[liveKey(d.integration, d.id)];
+}
 
 export default function Devices() {
   const [devices, setDevices] = useState<Device[]>([]);
@@ -47,7 +59,7 @@ export default function Devices() {
         return;
       }
       if (evt.value === undefined) return;
-      const deviceKey = parsed.deviceId.toLowerCase();
+      const deviceKey = liveKey(parsed.plugin, parsed.deviceId);
       setLive((prev) => ({
         ...prev,
         [deviceKey]: {
@@ -94,7 +106,7 @@ export default function Devices() {
       )}
       <ul className="space-y-2">
         {devices.map((d) => (
-          <DeviceRow key={d.id} device={d} values={live[d.id.toLowerCase()]} />
+          <DeviceRow key={d.id} device={d} values={liveValues(live, d)} />
         ))}
       </ul>
     </section>
@@ -111,8 +123,11 @@ function DeviceRow({
   const entries = values ? Object.entries(values).sort(([a], [b]) => a.localeCompare(b)) : [];
   return (
     <li className="rounded-lg bg-white/5 border border-white/10 p-3 space-y-2">
-      <div className="flex items-baseline gap-3">
-        <span className="text-xs text-white/40 font-mono">{device.id.slice(0, 8)}</span>
+      <div className="flex items-center gap-3">
+        <Icon name={deviceIcon(device.capabilities, values)} className="h-6 w-6 shrink-0" />
+        <span className="hidden sm:inline text-xs text-white/40 font-mono">
+          {device.id.slice(0, 8)}
+        </span>
         <span className="font-medium">{device.label || device.model || device.id}</span>
         <Link
           to={`/devices/${device.id}/history`}
@@ -125,16 +140,22 @@ function DeviceRow({
       </div>
       {entries.length > 0 && (
         <ul className="flex flex-wrap gap-2 pt-1">
-          {entries.map(([key, v]) => (
-            <li
-              key={key}
-              className="text-xs bg-emerald-500/10 border border-emerald-500/30 rounded px-2 py-0.5"
-              title={v.at}
-            >
-              <span className="text-emerald-400">{key}</span>
-              <span className="text-white/70">: {String(v.value)}</span>
-            </li>
-          ))}
+          {entries.map(([key, v]) => {
+            const icon = entityIcon(key, v.value);
+            return (
+              <li
+                key={key}
+                className="inline-flex items-center gap-1 text-xs bg-emerald-500/10 border border-emerald-500/30 rounded px-2 py-0.5"
+                title={v.at}
+              >
+                {icon && <Icon name={icon} className="h-4 w-4" />}
+                <span>
+                  <span className="text-emerald-400">{key}</span>
+                  <span className="text-white/70">: {String(v.value)}</span>
+                </span>
+              </li>
+            );
+          })}
         </ul>
       )}
       {device.capabilities.length > 0 && entries.length === 0 && (

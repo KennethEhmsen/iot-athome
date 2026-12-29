@@ -1,3 +1,5 @@
+![IoT-AtHome](docs/brand/banner-1280x320.png)
+
 # IoT-AtHome
 
 A protocol-agnostic, ML-enhanced, voice-enabled home automation platform with a hardened plugin runtime. Local-first. Security before anything.

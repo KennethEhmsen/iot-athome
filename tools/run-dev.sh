@@ -35,9 +35,19 @@ start() {
 start iot-registry        "./target/release/iot-registry.exe"        registry
 sleep 1
 start iot-gateway         "./target/release/iot-gateway.exe"         gateway
-start zigbee2mqtt-adapter "./target/release/zigbee2mqtt-adapter.exe" zigbee-adapter
+
+# Plugins (`iotctl plugin install --plugin-dir var/plugins …`) and rules
+# (`iotctl rule add --rules-dir var/rules …`) for the dev loop.
+export IOT_PLUGIN_DIR="./var/plugins" IOT_RULES_DIR="./var/rules"
+mkdir -p "$IOT_PLUGIN_DIR" "$IOT_RULES_DIR"
+export IOT_MQTT__HOST="127.0.0.1" IOT_MQTT__PORT="8884"
+export IOT_MQTT__TLS__CA="$CERTS/ca/ca.crt"
+export IOT_MQTT__TLS__CERT="$CERTS/zigbee-adapter/zigbee-adapter.crt"
+export IOT_MQTT__TLS__KEY="$CERTS/zigbee-adapter/zigbee-adapter.key"
+start iot-plugin-host     "./target/release/iot-plugin-host.exe"     zigbee-adapter
+start iot-automation      "./target/release/iot-automation.exe"      client
 
 echo
-echo "logs: var/iot-registry.log, var/iot-gateway.log, var/zigbee2mqtt-adapter.log"
+echo "logs: var/iot-registry.log, var/iot-gateway.log, var/iot-plugin-host.log, var/iot-automation.log"
 echo "gateway http: http://127.0.0.1:8081/healthz"
 echo "stop:  bash tools/stop-dev.sh"
