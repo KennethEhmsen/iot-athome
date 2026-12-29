@@ -43,8 +43,12 @@ services:
       - "8222:8222"   # monitoring http
     volumes:
       - ./nats/nats.conf:/etc/nats/nats.conf:ro
-      - ../../tools/devcerts/generated/nats:/etc/nats/certs:ro
-      - ../../tools/devcerts/generated/ca:/etc/nats/ca:ro
+      # File by file: the same directory holds the operator and account
+      # seeds, which the broker must not have.
+      - ../../tools/devcerts/generated/nats/nats.crt:/etc/nats/certs/nats.crt:ro
+      - ../../tools/devcerts/generated/nats/nats.key:/etc/nats/certs/nats.key:ro
+      - ../../tools/devcerts/generated/nats/resolver.conf:/etc/nats/certs/resolver.conf:ro
+      - ../../tools/devcerts/generated/ca/ca.crt:/etc/nats/ca/ca.crt:ro
       - nats-data:/data
     networks:
       iot:
@@ -64,7 +68,7 @@ services:
       - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ./mosquitto/acl.conf:/mosquitto/config/acl.conf:ro
       - ../../tools/devcerts/generated/mosquitto:/mosquitto/certs:ro
-      - ../../tools/devcerts/generated/ca:/mosquitto/ca:ro
+      - ../../tools/devcerts/generated/ca/ca.crt:/mosquitto/ca/ca.crt:ro
     networks:
       iot:
         aliases:
@@ -98,13 +102,15 @@ services:
     container_name: iot-envoy
     restart: unless-stopped
     command: ["-c", "/etc/envoy/envoy.yaml", "--log-level", "info"]
+    environment:
+      ENVOY_UID: "0"   # DEV ONLY; lets Envoy read the 0600 dev key on Linux
     ports:
       - "8443:8443"   # external HTTPS (mTLS-optional)
       - "19000:19000" # admin
     volumes:
       - ./envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
       - ../../tools/devcerts/generated/envoy:/etc/envoy/certs:ro
-      - ../../tools/devcerts/generated/ca:/etc/envoy/ca:ro
+      - ../../tools/devcerts/generated/ca/ca.crt:/etc/envoy/ca/ca.crt:ro
     networks:
       iot:
         aliases:

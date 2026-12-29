@@ -62,3 +62,6 @@ ulid.workspace = true
 # `SigningKey::generate`).
 p256 = { workspace = true, features = ["ecdsa", "getrandom", "pem", "std"] }
 tempfile = "3.14"
+# `tests/broker_auth.rs` runs a real nats-server with TLS.
+rcgen = { version = "0.13", default-features = false, features = ["pem", "crypto", "ring"] }
+testcontainers.workspace = true

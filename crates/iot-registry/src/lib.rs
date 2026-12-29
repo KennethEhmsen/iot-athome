@@ -99,6 +99,11 @@ pub async fn run(cfg: Config) -> Result<()> {
         match iot_bus::Bus::connect(bus_cfg).await {
             Ok(b) => {
                 info!("connected to bus");
+                // The gateway replays from this stream when a panel
+                // connects. Live updates work without it.
+                if let Err(e) = b.ensure_device_state_stream().await {
+                    tracing::warn!(error = %e, "device state stream unavailable — panels start empty");
+                }
                 Some(b)
             }
             Err(e) => {

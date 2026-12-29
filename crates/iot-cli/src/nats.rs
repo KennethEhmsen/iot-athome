@@ -6,16 +6,16 @@
 //!   an operator-signed account JWT, and write:
 //!     - `<out>/operator.nk`        — operator seed (0600)
 //!     - `<out>/operator.pub`       — operator public key (ASCII)
+//!     - `<out>/operator.jwt`       — self-signed operator JWT
 //!     - `<out>/iot-account.nk`     — account seed (0600)
 //!     - `<out>/iot-account.pub`    — account public key (ASCII)
 //!     - `<out>/iot-account.jwt`    — operator-signed account JWT
 //!     - `<out>/resolver.conf`      — `nats.conf` snippet to `include`
-//!       containing the `operator:` line, `resolver: MEMORY`, and a
-//!       `resolver_preload` map populated with the account.
+//!       containing the operator JWT, `resolver: MEMORY`, and a
+//!       `resolver_preload` map with the IOT account and the system
+//!       account JetStream requires.
 //!
-//!   The NATS server config reads `operator.pub` for the `operator:`
-//!   directive and `iot-account.{pub,jwt}` for the `resolver_preload`
-//!   map. `mint.sh` calls this before `just dev` starts the compose
+//!   `mint.sh` calls this before `just dev` starts the compose
 //!   stack; `deploy/compose/nats/nats.conf` then `include`s the
 //!   generated snippet.
 //!
@@ -24,7 +24,10 @@
 //!   `iotctl plugin install`'s post-install hook calls the same library
 //!   path directly (no fork/exec).
 //!
-//! Neither subcommand talks to the registry or NATS — they're pure
+//! * `mint-services` — write one creds file per first-party service
+//!   (registry, gateway, …), limited to the subjects it uses.
+//!
+//! None of the subcommands talk to the registry or NATS — they're pure
 //! local filesystem + cryptographic work.
 
 use std::fs;
@@ -37,7 +40,10 @@ use base64::Engine as _;
 use clap::Subcommand;
 use rand_core::{OsRng, RngCore as _};
 
-use iot_bus::jwt::{format_creds_file, issue_account_jwt, issue_user_jwt, AccountLimits, UserAcl};
+use iot_bus::jwt::{
+    format_creds_file, issue_account_jwt, issue_operator_jwt, issue_user_jwt, AccountLimits,
+    UserAcl,
+};
 
 use crate::secfile::restrict_permissions;
 
@@ -61,6 +67,63 @@ fn generate_jti() -> String {
     OsRng.fill_bytes(&mut bytes);
     B64URL.encode(bytes)
 }
+
+/// What one first-party service may do on the bus.
+struct ServiceAcl {
+    name: &'static str,
+    publish: &'static [&'static str],
+    subscribe: &'static [&'static str],
+}
+
+/// Every first-party bus client. A new publish or subscribe in one of
+/// these services needs its subject here, or the broker refuses it.
+/// `_INBOX.>` is where JetStream API replies arrive.
+const SERVICES: &[ServiceAcl] = &[
+    ServiceAcl {
+        name: "registry",
+        publish: &[
+            "device.>",
+            "$JS.API.STREAM.INFO.DEVICE_STATE",
+            "$JS.API.STREAM.CREATE.DEVICE_STATE",
+        ],
+        subscribe: &["device.>", "_INBOX.>"],
+    },
+    ServiceAcl {
+        name: "gateway",
+        // Reads the retained state for the panel; never publishes.
+        publish: &[
+            "$JS.API.STREAM.INFO.DEVICE_STATE",
+            "$JS.API.STREAM.MSG.GET.DEVICE_STATE",
+            "$JS.API.CONSUMER.CREATE.DEVICE_STATE",
+            "$JS.API.CONSUMER.INFO.DEVICE_STATE.>",
+            "$JS.API.CONSUMER.MSG.NEXT.DEVICE_STATE.>",
+        ],
+        // `ALLOWED_PREFIXES` in the gateway's stream handler.
+        subscribe: &["device.>", "automation.>", "alert.>", "ml.>", "_INBOX.>"],
+    },
+    ServiceAcl {
+        name: "plugin-host",
+        // The union of what plugins may do; the host checks each call
+        // against that plugin's manifest.
+        publish: &["device.>", "ml.>", "alert.>"],
+        subscribe: &["cmd.>"],
+    },
+    ServiceAcl {
+        name: "automation",
+        publish: &["cmd.>", "automation.>", "alert.>", "sys.automation.>"],
+        subscribe: &["device.>", "command.intent.>"],
+    },
+    ServiceAcl {
+        name: "iot-voice",
+        publish: &["command.intent.>"],
+        subscribe: &[],
+    },
+    ServiceAcl {
+        name: "iotctl",
+        publish: &["sys.iotctl.>"],
+        subscribe: &["sys.iotctl.>"],
+    },
+];
 
 #[derive(Debug, Subcommand)]
 pub enum NatsCmd {
@@ -86,6 +149,19 @@ pub enum NatsCmd {
         /// compose stack's single-account layout.
         #[arg(long, default_value = "IOT")]
         account_name: String,
+    },
+    /// Write `<dir>/creds/<service>.creds` for every first-party service.
+    ///
+    /// Safe to re-run: each run issues new 90-day creds, and running
+    /// services pick them up on their next reconnect.
+    MintServices {
+        /// Directory `bootstrap` wrote to.
+        #[arg(
+            long,
+            env = "IOT_NATS_BOOTSTRAP_DIR",
+            default_value = "tools/devcerts/generated/nats"
+        )]
+        dir: PathBuf,
     },
     /// Mint a NATS user JWT from an existing nkey + ACL pair, write
     /// the result as a `.creds` file.
@@ -123,6 +199,7 @@ pub fn run(cmd: &NatsCmd) -> Result<()> {
             force,
             account_name,
         } => cmd_bootstrap(out, *force, account_name),
+        NatsCmd::MintServices { dir } => cmd_mint_services(dir),
         NatsCmd::MintUser {
             account_seed,
             user_seed,
@@ -138,6 +215,7 @@ fn cmd_bootstrap(out: &Path, force: bool, account_name: &str) -> Result<()> {
 
     let operator_seed_path = out.join("operator.nk");
     let operator_pub_path = out.join("operator.pub");
+    let operator_jwt_path = out.join("operator.jwt");
     let account_seed_path = out.join("iot-account.nk");
     let account_pub_path = out.join("iot-account.pub");
     let account_jwt_path = out.join("iot-account.jwt");
@@ -188,21 +266,39 @@ fn cmd_bootstrap(out: &Path, force: bool, account_name: &str) -> Result<()> {
     fs::write(&account_jwt_path, &account_jwt)
         .with_context(|| format!("write {}", account_jwt_path.display()))?;
 
+    let operator_jwt = issue_operator_jwt(&operator, "iot-athome", now)
+        .map_err(|e| anyhow!("mint operator JWT: {e}"))?;
+    fs::write(&operator_jwt_path, &operator_jwt)
+        .with_context(|| format!("write {}", operator_jwt_path.display()))?;
+
+    // JetStream won't start without a system account. Nothing logs in to
+    // it, so its seed is dropped here.
+    let system = nkeys::KeyPair::new_account();
+    let system_jwt = issue_account_jwt(
+        &operator,
+        &system.public_key(),
+        "SYS",
+        AccountLimits::system(),
+        now,
+    )
+    .map_err(|e| anyhow!("mint system account JWT: {e}"))?;
+
     // resolver.conf — a snippet the broker `include`s. Contains the
-    // operator pubkey, declares MEMORY-backed resolver, and preloads
-    // the account JWT so the server validates user JWTs against it.
+    // operator JWT, declares MEMORY-backed resolver, and preloads the
+    // account JWTs so the server validates user JWTs against them.
     let resolver_conf_path = out.join("resolver.conf");
     let resolver_snippet = format!(
         "# Generated by `iotctl nats bootstrap` — do not edit.\n\
          # Re-run with --force to regenerate (DESTRUCTIVE).\n\
-         operator: {operator_pub}\n\
+         operator: \"{operator_jwt}\"\n\
+         system_account: {system_pub}\n\
          resolver: MEMORY\n\
          resolver_preload: {{\n  \
-           {account_pub}: \"{account_jwt}\"\n\
+           {account_pub}: \"{account_jwt}\"\n  \
+           {system_pub}: \"{system_jwt}\"\n\
          }}\n",
-        operator_pub = operator.public_key(),
         account_pub = account.public_key(),
-        account_jwt = account_jwt,
+        system_pub = system.public_key(),
     );
     fs::write(&resolver_conf_path, &resolver_snippet)
         .with_context(|| format!("write {}", resolver_conf_path.display()))?;
@@ -220,6 +316,35 @@ fn cmd_bootstrap(out: &Path, force: bool, account_name: &str) -> Result<()> {
     Ok(())
 }
 
+fn cmd_mint_services(dir: &Path) -> Result<()> {
+    let account = read_account_seed(&dir.join("iot-account.nk"))?;
+    let creds_dir = dir.join("creds");
+    fs::create_dir_all(&creds_dir).with_context(|| format!("create {}", creds_dir.display()))?;
+
+    for service in SERVICES {
+        let acl = UserAcl {
+            allow_pub: service.publish.iter().map(ToString::to_string).collect(),
+            allow_sub: service.subscribe.iter().map(ToString::to_string).collect(),
+        };
+        let user = nkeys::KeyPair::new_user();
+        let creds = issue_and_format_creds(&account, &user, service.name, &acl)?;
+
+        // Renamed into place: a running service may read the file any time.
+        let path = creds_dir.join(format!("{}.creds", service.name));
+        let tmp = path.with_extension("creds.tmp");
+        fs::write(&tmp, &creds).with_context(|| format!("write {}", tmp.display()))?;
+        restrict_permissions(&tmp)?;
+        fs::rename(&tmp, &path).with_context(|| format!("write {}", path.display()))?;
+        println!("minted {}", path.display());
+    }
+    Ok(())
+}
+
+fn read_account_seed(path: &Path) -> Result<nkeys::KeyPair> {
+    let seed = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    nkeys::KeyPair::from_seed(seed.trim()).map_err(|e| anyhow!("parse account seed: {e}"))
+}
+
 fn cmd_mint_user(
     account_seed_path: &Path,
     user_seed_path: &Path,
@@ -227,10 +352,7 @@ fn cmd_mint_user(
     name: &str,
     out: Option<&Path>,
 ) -> Result<()> {
-    let account_seed = fs::read_to_string(account_seed_path)
-        .with_context(|| format!("read {}", account_seed_path.display()))?;
-    let account = nkeys::KeyPair::from_seed(account_seed.trim())
-        .map_err(|e| anyhow!("parse account seed: {e}"))?;
+    let account = read_account_seed(account_seed_path)?;
 
     let user_seed = fs::read_to_string(user_seed_path)
         .with_context(|| format!("read {}", user_seed_path.display()))?;
@@ -330,6 +452,7 @@ mod tests {
         for name in [
             "operator.nk",
             "operator.pub",
+            "operator.jwt",
             "iot-account.nk",
             "iot-account.pub",
             "iot-account.jwt",
@@ -346,10 +469,13 @@ mod tests {
         assert_eq!(claims.name, "IOT");
         assert_eq!(claims.iss, operator.public_key());
 
-        // resolver.conf carries the operator + account + JWT inline.
+        // resolver.conf carries the operator JWT (not the bare key, which
+        // nats-server would try to open as a file) and the account JWT.
+        // `tests/broker_auth.rs` boots a real broker on it.
         let resolver = fs::read_to_string(td.path().join("resolver.conf")).unwrap();
+        let operator_jwt = fs::read_to_string(td.path().join("operator.jwt")).unwrap();
         assert!(
-            resolver.contains(&format!("operator: {}", operator.public_key())),
+            resolver.contains(&format!("operator: \"{operator_jwt}\"")),
             "missing operator line in resolver.conf"
         );
         assert!(

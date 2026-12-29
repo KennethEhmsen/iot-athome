@@ -18,6 +18,7 @@ common_bus_env() {
   echo "IOT_BUS__CA_PATH=$CERTS/ca/ca.crt"
   echo "IOT_BUS__CLIENT_CERT_PATH=$CERTS/$component/$component.crt"
   echo "IOT_BUS__CLIENT_KEY_PATH=$CERTS/$component/$component.key"
+  echo "IOT_BUS__CREDS_PATH=$CERTS/nats/creds/$component.creds"
   echo "IOT_BUS__PUBLISHER=$component"
 }
 
@@ -27,6 +28,9 @@ start() {
   env $(common_bus_env "$component" | xargs) "$bin" > "var/$name.log" 2>&1 &
   echo "  pid=$!"
 }
+
+# Service creds last 90 days; renew them on every start.
+./target/release/iotctl.exe nats mint-services
 
 start iot-registry        "./target/release/iot-registry.exe"        registry
 sleep 1
