@@ -8,7 +8,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["favicon.svg"],
+      includeAssets: ["favicon.svg", "apple-touch-icon.png", "logo-dark.svg", "icons/*.svg"],
       manifest: {
         name: "IoT-AtHome",
         short_name: "IoT-AtHome",
@@ -16,7 +16,16 @@ export default defineConfig({
         theme_color: "#0f172a",
         background_color: "#0f172a",
         display: "standalone",
-        icons: [],
+        icons: [
+          { src: "/icon-any-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+          { src: "/icon-any-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+          {
+            src: "/icon-maskable-512.png",
+            sizes: "512x512",
+            type: "image/png",
+            purpose: "maskable",
+          },
+        ],
       },
       workbox: {
         // Panels are offline-first (design §6.7). Cache shell + known API GETs.

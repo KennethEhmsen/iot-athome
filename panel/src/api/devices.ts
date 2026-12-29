@@ -3,6 +3,7 @@ import { request } from "./client";
 export interface Device {
   id: string;
   integration: string;
+  external_id: string;
   manufacturer: string;
   model: string;
   label: string;
