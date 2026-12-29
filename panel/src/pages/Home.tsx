@@ -1,3 +1,6 @@
+import { Icon } from "../icons/Icon";
+import type { IconName } from "../icons/names";
+
 export default function Home() {
   return (
     <section className="space-y-6">
@@ -8,17 +11,18 @@ export default function Home() {
         </p>
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        <Tile title="Devices" body="Inventory and live state." />
-        <Tile title="Scenes" body="One-tap room and household actions." />
-        <Tile title="Alerts" body="System and automation notifications." />
+        <Tile icon="devices" title="Devices" body="Inventory and live state." />
+        <Tile icon="automation" title="Scenes" body="One-tap room and household actions." />
+        <Tile icon="bell" title="Alerts" body="System and automation notifications." />
       </div>
     </section>
   );
 }
 
-function Tile({ title, body }: { title: string; body: string }) {
+function Tile({ icon, title, body }: { icon: IconName; title: string; body: string }) {
   return (
     <div className="rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 p-5 transition">
+      <Icon name={icon} className="h-8 w-8 mb-3" />
       <h3 className="text-lg font-medium">{title}</h3>
       <p className="text-sm text-white/60 mt-1">{body}</p>
     </div>

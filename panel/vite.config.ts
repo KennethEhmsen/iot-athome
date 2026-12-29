@@ -8,7 +8,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["favicon.svg", "apple-touch-icon.png", "logo-dark.svg"],
+      includeAssets: ["favicon.svg", "apple-touch-icon.png", "logo-dark.svg", "icons/*.svg"],
       manifest: {
         name: "IoT-AtHome",
         short_name: "IoT-AtHome",

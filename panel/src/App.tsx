@@ -2,6 +2,7 @@ import { NavLink, Route, Routes } from "react-router-dom";
 import { useAuth } from "./auth/useAuth";
 import { signIn, signOut } from "./auth/oidc";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { Icon } from "./icons/Icon";
 import Callback from "./pages/Callback";
 import DeviceHistory from "./pages/DeviceHistory";
 import Devices from "./pages/Devices";
@@ -17,9 +18,11 @@ export default function App() {
         </h1>
         <nav className="flex gap-4 text-sm">
           <NavLink to="/" className={linkClass} end>
+            <Icon name="home" className="hidden sm:block h-5 w-5" />
             Home
           </NavLink>
           <NavLink to="/devices" className={linkClass}>
+            <Icon name="devices" className="hidden sm:block h-5 w-5" />
             Devices
           </NavLink>
         </nav>
@@ -43,7 +46,7 @@ export default function App() {
 }
 
 const linkClass = ({ isActive }: { isActive: boolean }) =>
-  isActive ? "text-white" : "text-white/50 hover:text-white/80";
+  `flex items-center gap-1.5 ${isActive ? "text-white" : "text-white/50 hover:text-white/80"}`;
 
 function UserBadge() {
   const { user, loading, enabled } = useAuth();
