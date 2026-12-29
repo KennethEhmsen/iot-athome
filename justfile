@@ -34,7 +34,7 @@ ci-test:
     cargo nextest run --workspace --all-targets
 
 ci-audit:
-    cargo deny check
+    cargo deny --all-features check
 
 # Prereq: `cargo install typos-cli` (CI uses the crate-ci/typos GitHub
 # action which fetches its own binary; the local check needs the

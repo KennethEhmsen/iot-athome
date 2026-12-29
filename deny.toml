@@ -77,6 +77,18 @@ ignore = [
   # patched version to move to. Used across the workspace and by sqlx.
   # Revisit: plan a move to `jiff` or `time`.
   "RUSTSEC-2026-0543",
+  # zip 0.6.6 — only with the opt-in `wake-phrase` feature of iot-voice:
+  # rustpotter 3.0.2 (latest) -> candle-core 0.2 -> zip. All six concern
+  # extracting archives, AES entries or `ZipStreamReader`. candle-core only
+  # uses zip to load .npz/.pt files, never extracts to disk, and rustpotter
+  # calls neither loader. No rustpotter release allows a patched zip.
+  # Revisit: before shipping `wake-phrase`, or on a new rustpotter release.
+  "RUSTSEC-2026-0367",
+  "RUSTSEC-2026-0368",
+  "RUSTSEC-2026-0369",
+  "RUSTSEC-2026-0429",
+  "RUSTSEC-2026-0545",
+  "RUSTSEC-2026-0548",
   # paste 1.0.15 unmaintained — author archived the repo. Transitive via
   # cel-interpreter 0.10 → antlr4rust 0.3.0-rc2 → better_any → paste, used
   # for proc-macro identifier joining at compile time only (no runtime
