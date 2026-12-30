@@ -44,12 +44,21 @@ You need Docker, Rust, and Node.js 24 (Zigbee2MQTT accepts 22.2 or newer).
 
 4. Install Zigbee2MQTT outside this repo, following [its Windows guide](https://www.zigbee2mqtt.io/guide/installation/05_windows.html). Use 2.14.4 or newer; it contains the fix for Sonoff sticks that kept restarting on Windows ([background](https://forum.ewelink.cc/t/zigbee2mqtt-fails-to-start-with-sonoff-dongle-on-windows-issue-and-its-solution/207791)).
 
+   Zigbee2MQTT needs a newer pnpm than this repo. If `pnpm` is already installed, leave it alone and skip the guide's `corepack enable`. Run these in the Zigbee2MQTT folder instead; `corepack` picks the version Zigbee2MQTT asks for:
+
+   ```bash
+   corepack pnpm install --frozen-lockfile
+   corepack pnpm run build
+   ```
+
+   Repeat both after every update. The build that Zigbee2MQTT otherwise runs by itself calls plain `pnpm` and fails with `packages field missing or empty` if that is an old version.
+
 5. Copy [`configuration.example.yaml`](../../deploy/zigbee2mqtt/configuration.example.yaml) to Zigbee2MQTT's `data/configuration.yaml` and correct the three certificate paths. With that file in place the first-run setup page is skipped.
 
 ## When the stick arrives
 
-1. Plug it in, ideally on a USB extension cable: USB 3 ports and the PC itself disturb 2.4 GHz. Find its port in Device Manager under *Ports (COM & LPT)*. If nothing shows up, install the USB-serial driver for the chip Device Manager names.
-2. Put that port in `serial.port` and start Zigbee2MQTT with `pnpm start`. The log should reach `Zigbee2MQTT started!`.
+1. Plug it in, ideally on a USB extension cable: USB 3 ports and the PC itself disturb 2.4 GHz. Find its port in Device Manager under *Ports (COM & LPT)*. Don't assume it is `COM4` from the example: Bluetooth often has ports there too, so pick the one that appears when you plug the stick in. If nothing shows up, install the USB-serial driver for the chip Device Manager names.
+2. Put that port in `serial.port` and start Zigbee2MQTT from its folder with `corepack pnpm start`. The log should reach `Zigbee2MQTT started!`.
 3. Start the services: `bash tools/run-dev.sh`.
 4. Open <http://127.0.0.1:8099>, press *Permit join*, and reset the bulb (usually off and on 5–6 times; check the bulb's manual).
 5. Rename the bulb to **`kitchen-bulb`**. The example rule looks for that name. Use lowercase letters, digits, `-` and `_`.
