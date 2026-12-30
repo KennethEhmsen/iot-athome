@@ -38,6 +38,11 @@ pub mod iot {
             include!(concat!(env!("OUT_DIR"), "/iot.bus.v1.rs"));
         }
     }
+    pub mod automation {
+        pub mod v1 {
+            include!(concat!(env!("OUT_DIR"), "/iot.automation.v1.rs"));
+        }
+    }
     pub mod registry {
         pub mod v1 {
             include!(concat!(env!("OUT_DIR"), "/iot.registry.v1.rs"));

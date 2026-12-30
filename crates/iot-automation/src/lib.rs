@@ -4,23 +4,28 @@
 //! intents, clock times and the sun, and publishes what they ask for.
 //! `docs/adr/0019-automation-engine.md` explains the design.
 //!
-//! [`run`] is the service. `iotctl rule` manages the rules directory.
+//! [`run`] is the service; the gateway reaches it over gRPC ([`api`]). `iotctl rule` manages the rules directory.
 
 #![forbid(unsafe_code)]
 
+pub mod api;
 pub mod core;
+pub mod dir;
 pub mod engine;
 pub mod expr;
+pub mod room_light;
 pub mod rule;
 pub mod store;
 pub mod template;
 pub mod time;
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
+use iot_proto::iot::automation::v1::automation_service_server::AutomationServiceServer;
 use serde::Deserialize;
 use tracing::info;
 
@@ -32,6 +37,14 @@ pub struct Config {
     /// Same default and `IOT_RULES_DIR` override as `iotctl rule`.
     #[serde(default = "default_rules_dir")]
     pub rules_dir: PathBuf,
+    /// Directory of `*.yaml` room lights, one per room. The panel edits them,
+    /// too.
+    #[serde(default = "default_room_lights_dir")]
+    pub room_lights_dir: PathBuf,
+    /// Where the gateway reaches this service over gRPC. It has no login of
+    /// its own, so keep it on this machine.
+    #[serde(default = "default_listen")]
+    pub automation_listen: SocketAddr,
     /// Timers, waiting runs and traces.
     #[serde(default = "default_db")]
     pub automation_db: PathBuf,
@@ -66,6 +79,14 @@ fn default_rules_dir() -> PathBuf {
     "/var/lib/iotathome/rules".into()
 }
 
+fn default_room_lights_dir() -> PathBuf {
+    "/var/lib/iotathome/room-lights".into()
+}
+
+fn default_listen() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 50052))
+}
+
 fn default_db() -> PathBuf {
     "var/automation.db".into()
 }
@@ -85,6 +106,8 @@ pub async fn run(cfg: Config) -> Result<()> {
         .context("no bus configured — set IOT_BUS__URL and the cert paths")?;
     info!(
         rules_dir = %cfg.rules_dir.display(),
+        room_lights_dir = %cfg.room_lights_dir.display(),
+        listen = %cfg.automation_listen,
         database = %cfg.automation_db.display(),
         location_set = location.is_some(),
         "iot-automation starting"
@@ -105,7 +128,16 @@ pub async fn run(cfg: Config) -> Result<()> {
     let bus = iot_bus::Bus::connect(bus_cfg)
         .await
         .context("connect bus")?;
+    let (api, tasks) = api::Api::new();
+    let listener = tokio::net::TcpListener::bind(cfg.automation_listen)
+        .await
+        .with_context(|| format!("listen on {}", cfg.automation_listen))?;
+    let server = tonic::transport::Server::builder()
+        .add_service(AutomationServiceServer::new(api))
+        .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener));
     let engine = engine::Engine::from_dir(rule::RuleDir::new(cfg.rules_dir), bus)
+        .with_rooms(dir::Dir::new(cfg.room_lights_dir))
+        .with_api(tasks)
         .with_audit(Arc::new(audit))
         .with_store(store)
         .with_location(location);
@@ -114,6 +146,10 @@ pub async fn run(cfg: Config) -> Result<()> {
         result = engine.run() => {
             result?;
             anyhow::bail!("bus subscription ended");
+        }
+        result = server => {
+            result.context("gRPC server")?;
+            anyhow::bail!("gRPC server ended");
         }
         signal = tokio::signal::ctrl_c() => signal?,
     }

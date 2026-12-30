@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+// IoT-AtHome — automation engine gRPC service (v1).
+
+syntax = "proto3";
+
+package iot.automation.v1;
+
+// Settings and status are JSON: the settings are also a YAML file that people
+// edit, and the engine is the one place that knows and checks their shape.
+service AutomationService {
+  rpc ListRoomLights(ListRoomLightsRequest) returns (ListRoomLightsResponse);
+
+  // Check and save a room's settings. They apply at once.
+  rpc PutRoomLight(PutRoomLightRequest) returns (PutRoomLightResponse);
+
+  // Turn automatic light off for good in a room.
+  rpc DeleteRoomLight(DeleteRoomLightRequest) returns (DeleteRoomLightResponse);
+}
+
+message RoomLight {
+  string room = 1;
+  string config_json = 2;
+  // Empty while the settings say `enabled: false`.
+  string status_json = 3;
+}
+
+message ListRoomLightsRequest {}
+message ListRoomLightsResponse {
+  repeated RoomLight room_lights = 1;
+}
+
+message PutRoomLightRequest {
+  string config_json = 1;
+}
+message PutRoomLightResponse {
+  RoomLight room_light = 1;
+}
+
+message DeleteRoomLightRequest {
+  string room = 1;
+}
+message DeleteRoomLightResponse {
+  bool deleted = 1;
+}

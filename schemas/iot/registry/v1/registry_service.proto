@@ -20,6 +20,17 @@ service RegistryService {
 
   // Remove a device. Emits an audit event.
   rpc DeleteDevice(DeleteDeviceRequest) returns (DeleteDeviceResponse);
+
+  // Put a device in these rooms and no others. Changes nothing else about it.
+  rpc SetDeviceRooms(SetDeviceRoomsRequest) returns (SetDeviceRoomsResponse);
+
+  rpc ListRooms(ListRoomsRequest) returns (ListRoomsResponse);
+
+  // Create a room, or change the name and icon of one.
+  rpc UpsertRoom(UpsertRoomRequest) returns (UpsertRoomResponse);
+
+  // Remove a room. Its devices stay, without it.
+  rpc DeleteRoom(DeleteRoomRequest) returns (DeleteRoomResponse);
 }
 
 message UpsertDeviceRequest {
@@ -51,5 +62,42 @@ message DeleteDeviceRequest {
   iot.common.v1.Ulid id = 1;
 }
 message DeleteDeviceResponse {
+  bool deleted = 1;
+}
+
+message Room {
+  // Made from the first name: a-z, 0-9 and -. Never changes. `Device.rooms`
+  // holds these.
+  string id = 1;
+  string name = 2;
+  // An icon in the panel's icon set.
+  string icon = 3;
+}
+
+message SetDeviceRoomsRequest {
+  iot.common.v1.Ulid id = 1;
+  repeated string rooms = 2;
+}
+message SetDeviceRoomsResponse {
+  iot.device.v1.Device device = 1;
+}
+
+message ListRoomsRequest {}
+message ListRoomsResponse {
+  repeated Room rooms = 1;
+}
+
+message UpsertRoomRequest {
+  // Without an id, a new room.
+  Room room = 1;
+}
+message UpsertRoomResponse {
+  Room room = 1;
+}
+
+message DeleteRoomRequest {
+  string id = 1;
+}
+message DeleteRoomResponse {
   bool deleted = 1;
 }

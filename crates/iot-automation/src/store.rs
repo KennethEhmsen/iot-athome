@@ -251,6 +251,38 @@ impl Store {
             .map(drop)
     }
 
+    // ------------------------------------------------------- room light
+
+    pub async fn room_state<T: serde::de::DeserializeOwned>(
+        &self,
+        room: &str,
+    ) -> Result<Option<T>> {
+        let json: Option<String> =
+            sqlx::query_scalar("SELECT state FROM room_states WHERE room = ?")
+                .bind(room)
+                .fetch_optional(&self.pool)
+                .await?;
+        // One from an older version may not fit. Then the room starts over.
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
+    }
+
+    pub async fn set_room_state(&self, room: &str, state: &Value) -> Result<()> {
+        sqlx::query("INSERT OR REPLACE INTO room_states (room, state) VALUES (?, ?)")
+            .bind(room)
+            .bind(state.to_string())
+            .execute(&self.pool)
+            .await
+            .map(drop)
+    }
+
+    pub async fn delete_room_state(&self, room: &str) -> Result<()> {
+        sqlx::query("DELETE FROM room_states WHERE room = ?")
+            .bind(room)
+            .execute(&self.pool)
+            .await
+            .map(drop)
+    }
+
     // ------------------------------------------------------------ clock
 
     pub async fn last_tick(&self) -> Result<Option<DateTime<Utc>>> {

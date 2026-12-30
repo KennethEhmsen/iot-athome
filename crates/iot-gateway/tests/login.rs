@@ -7,6 +7,7 @@ use axum::{Json, Router};
 use base64::prelude::*;
 use iot_gateway::auth::{OidcConfig, Verifier};
 use iot_gateway::state::{inject_traceparent, AppState, TraceparentInterceptor};
+use iot_proto::iot::automation::v1::automation_service_client::AutomationServiceClient;
 use iot_proto::iot::registry::v1::registry_service_client::RegistryServiceClient;
 use reqwest::StatusCode;
 use ring::rand::SystemRandom;
@@ -74,6 +75,10 @@ async fn setup() -> Setup {
     let registry = Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
     let gateway = serve(iot_gateway::router(AppState {
         registry_client: RegistryServiceClient::with_interceptor(
+            registry.clone(),
+            inject_traceparent as TraceparentInterceptor,
+        ),
+        automation_client: AutomationServiceClient::with_interceptor(
             registry,
             inject_traceparent as TraceparentInterceptor,
         ),

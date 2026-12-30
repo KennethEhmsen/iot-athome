@@ -36,7 +36,8 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers,
   });
   if (!res.ok) {
-    throw new GatewayError(res.status, `${res.status} ${res.statusText}`);
+    const body = (await res.json().catch(() => null)) as { message?: string } | null;
+    throw new GatewayError(res.status, body?.message || `${res.status} ${res.statusText}`);
   }
   if (res.status === 202 || res.status === 204) {
     return undefined as T;

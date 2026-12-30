@@ -23,6 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "iot/device/v1/entity_event.proto",
         "iot/bus/v1/envelope.proto",
         "iot/registry/v1/registry_service.proto",
+        "iot/automation/v1/automation_service.proto",
     ]
     .iter()
     .map(|p| schemas.join(p))
@@ -47,6 +48,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .extern_path(".iot.device.v1", "::iot_proto_core::iot::device::v1")
         .extern_path(".iot.bus.v1", "::iot_proto_core::iot::bus::v1")
         .extern_path(".iot.registry.v1", "::iot_proto_core::iot::registry::v1")
+        .extern_path(
+            ".iot.automation.v1",
+            "::iot_proto_core::iot::automation::v1",
+        )
         .compile_fds(file_descriptors)?;
 
     Ok(())

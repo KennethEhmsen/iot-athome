@@ -36,6 +36,13 @@ pub use iot_proto_core::{Device, Entity, ErrorEnvelope, ReadWrite, TrustLevel, U
 pub mod iot {
     pub use iot_proto_core::iot::{bus, common, device};
 
+    pub mod automation {
+        pub mod v1 {
+            pub use iot_proto_core::iot::automation::v1::*;
+            include!(concat!(env!("OUT_DIR"), "/iot.automation.v1.rs"));
+        }
+    }
+
     pub mod registry {
         pub mod v1 {
             // Messages — owned by iot-proto-core via `extern_path` in

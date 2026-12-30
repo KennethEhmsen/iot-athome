@@ -21,12 +21,16 @@ use std::time::Duration;
 
 use common::{container_runtime, install_plugin, repo_root, start_nats, write_certs};
 use futures::StreamExt as _;
+use iot_automation::api::Api;
+use iot_automation::dir::Dir;
 use iot_automation::engine::Engine;
 use iot_automation::rule::{self, RuleDir};
 use iot_automation::store::Store;
 use iot_bus::Bus;
 use iot_plugin_host::mqtt::{MqttBroker, MqttBrokerConfig, MqttRouter};
 use iot_plugin_host::{build_engine, supervisor, HostBindings};
+use iot_proto::iot::automation::v1::automation_service_server::AutomationService as _;
+use iot_proto::iot::automation::v1::{ListRoomLightsRequest, PutRoomLightRequest};
 use iot_proto::iot::device::v1::EntityState;
 use prost::Message as _;
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
@@ -384,4 +388,72 @@ async fn motion_lights_the_bulb_and_a_restart_does_not_leave_it_on() {
         .await
         .expect("the light went off at once after the restart");
     engine.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_lights_itself_and_leaves_a_lamp_that_was_turned_off_alone() {
+    if !container_runtime() {
+        return;
+    }
+    let mut house = start_house().await;
+    let (bus, states) = (&house.bus, &mut house.states);
+    report_motion(bus, false).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (api, tasks) = Api::new();
+    let engine = Engine::new(Vec::new(), bus.clone())
+        .with_rooms(Dir::new(dir.path()))
+        .with_api(tasks);
+    tokio::spawn(engine.run());
+    // As the panel sets it up.
+    let config = serde_json::json!({
+        "room": "kitchen",
+        "occupied_by": ["device.zigbee2mqtt.hall-motion.occupancy.state"],
+        "lights": ["zigbee2mqtt/kitchen-bulb"],
+        "only_when_dark": false,
+        "off_after": "3s",
+        "dim_before_off": null,
+        "levels": [{"from": "00:00", "brightness": 30}],
+    });
+    api.put_room_light(tonic::Request::new(PutRoomLightRequest {
+        config_json: config.to_string(),
+    }))
+    .await
+    .unwrap();
+    assert!(dir.path().join("kitchen.yaml").exists());
+
+    let mut brightness = bus
+        .raw()
+        .subscribe("device.zigbee2mqtt.kitchen-bulb.brightness.state")
+        .await
+        .unwrap();
+    report_motion(bus, true).await;
+    wait_for_switch(states, true).await;
+    wait_for(&mut brightness, 30.0.into()).await;
+    report_motion(bus, false).await;
+    wait_for_switch(states, false).await;
+
+    // Turned off by hand, with someone in the room.
+    report_motion(bus, true).await;
+    wait_for_switch(states, true).await;
+    send(bus, "switch", "off", None).await;
+    wait_for_switch(states, false).await;
+    let mut commands = bus.raw().subscribe("cmd.>").await.unwrap();
+    report_motion(bus, true).await;
+    let quiet = tokio::time::timeout(Duration::from_secs(5), commands.next()).await;
+    assert!(quiet.is_err(), "the light came back on: {quiet:?}");
+    let list = api
+        .list_room_lights(tonic::Request::new(ListRoomLightsRequest {}))
+        .await
+        .unwrap()
+        .into_inner();
+    let doing: serde_json::Value = serde_json::from_str(&list.room_lights[0].status_json).unwrap();
+    assert_eq!(doing["phase"], "manual");
+    assert_eq!(doing["occupied"], true);
+
+    // Once everyone has left, the next person gets light again.
+    report_motion(bus, false).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    report_motion(bus, true).await;
+    wait_for_switch(states, true).await;
 }

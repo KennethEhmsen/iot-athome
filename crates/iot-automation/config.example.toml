@@ -5,6 +5,12 @@ config_version = 1
 # Directory of *.yaml rules. Changes take effect without a restart.
 rules_dir = "/etc/iotathome/rules"
 
+# Directory of *.yaml room lights. The panel edits them, too.
+room_lights_dir = "/etc/iotathome/room-lights"
+
+# The gateway reaches the engine here. There is no login on it: keep it local.
+automation_listen = "127.0.0.1:50052"
+
 # Timers, waiting runs, traces and the audit log.
 automation_db = "/var/lib/iotathome/automation.db"
 automation_audit_path = "/var/lib/iotathome/automation.audit.jsonl"
