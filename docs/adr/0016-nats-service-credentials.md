@@ -15,7 +15,7 @@ M5a moved the dev broker to operator-JWT auth but the result was never run again
 ## Decision
 
 - `iotctl nats bootstrap` writes a self-signed operator JWT and a system account into `resolver.conf`. Nobody can log in to the system account; its key is discarded.
-- `iotctl nats mint-services` writes `creds/<service>.creds` for each first-party service. The subject lists live in one table in `crates/iot-cli/src/nats.rs` and hold only what that service uses. The gateway, which faces the network, can read state and send `cmd.zigbee2mqtt.*.switch`, which the panel's on/off button needs. It cannot send any other command.
+- `iotctl nats mint-services` writes `creds/<service>.creds` for each first-party service. The subject lists live in one table in `crates/iot-cli/src/nats.rs` and hold only what that service uses. The gateway, which faces the network, can read state and send `cmd.zigbee2mqtt.*.switch`, `.brightness` and `.color`, which the panel's light controls need. It cannot send any other command.
 - An empty permission list is written as an explicit deny. NATS treats an empty allow-list as "allow everything".
 - Credentials last 90 days. `iot_bus::Bus` reads the creds file again on every reconnect. The broker disconnects a client when its JWT expires, so replacing the file is all a renewal takes.
 - The plugin host opens one connection per plugin with that plugin's `nats.creds`, so the broker enforces the manifest's subjects as well as the host. Plugins without the file share the host's connection.
@@ -35,4 +35,4 @@ M5a moved the dev broker to operator-JWT auth but the result was never run again
 - **24-hour creds, renewed hourly.** Leaked creds die sooner, but a host without the seed would lose its plugins every day, and services would need a renewal job of their own.
 
 - **Map client certificates to NATS users (`verify_and_map`).** Not available together with operator-JWT auth.
-- **One shared credential for all services.** Simpler, but a compromised gateway could then send every command and fake device state, not just switch Zigbee devices on and off.
+- **One shared credential for all services.** Simpler, but a compromised gateway could then send every command and fake device state, not just control Zigbee lights and plugs.
