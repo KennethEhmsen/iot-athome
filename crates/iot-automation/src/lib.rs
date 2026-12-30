@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod conditions;
 pub mod engine;
 pub mod expr;
 pub mod rule;

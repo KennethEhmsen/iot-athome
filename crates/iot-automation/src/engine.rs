@@ -11,7 +11,7 @@
 //!   bus → on_message(subject, payload_bytes)
 //!       → for each rule where triggers_on(subject):
 //!            decoded = try_decode_payload(payload_bytes)
-//!            if eval_bool(rule.when, &decoded) { fire(rule) }
+//!            if conditions.is_due(rule, &decoded) { fire(rule) }
 //!       → fire(rule) dispatches each action, currently:
 //!            Publish → bus.publish_proto(...)
 //!            Log     → tracing::{info,warn,error,…}
@@ -55,8 +55,9 @@ use iot_proto_core::iot::device::v1::EntityState;
 use prost::Message as _;
 use tracing::{debug, info, warn};
 
-use crate::expr::eval_bool_with_timeout;
-use crate::rule::{RawAction, Rule};
+use crate::conditions::Conditions;
+use crate::expr::LocalTime;
+use crate::rule::{Fire, RawAction, Rule};
 use crate::template::interpolate;
 
 /// How long the idempotency cache remembers a `(rule, subject,
@@ -77,6 +78,7 @@ pub struct Engine {
     bus: Bus,
     audit: Option<Arc<AuditLog>>,
     idempotency: Arc<Mutex<HashMap<String, Instant>>>,
+    conditions: Arc<Conditions>,
 }
 
 impl Engine {
@@ -96,7 +98,15 @@ impl Engine {
             bus,
             audit,
             idempotency: Arc::new(Mutex::new(HashMap::new())),
+            conditions: Arc::new(Conditions::new(LocalTime::now)),
         }
+    }
+
+    /// Take the time of day from `clock` instead of the system.
+    #[must_use]
+    pub fn with_clock(mut self, clock: fn() -> LocalTime) -> Self {
+        self.conditions = Arc::new(Conditions::new(clock));
+        self
     }
 
     /// Subscribe to the union of all rule-trigger subject roots and
@@ -165,24 +175,29 @@ impl Engine {
     /// going through the bus.
     pub async fn on_message(&self, subject: &str, payload_bytes: &[u8]) {
         let payload = decode_payload(payload_bytes);
+        self.conditions.observe(&self.rules, subject, &payload);
 
         for rule in self.rules.iter() {
             if !rule.triggers_on(subject) {
                 continue;
             }
-            match eval_bool_with_timeout(&rule.when, &payload).await {
+            match self.conditions.is_due(rule, &payload).await {
                 Ok(true) => {
                     // Short-circuit on idempotency: same rule, same
                     // subject, same payload bytes within the TTL count
-                    // as one firing.
+                    // as one firing. A `becomes_true` rule has its own, stricter
+                    // check and may fire again on an identical payload.
                     let key = idempotency_key(&rule.id, subject, payload_bytes);
-                    if !self.claim_idempotency(&key) {
+                    if rule.fire == Fire::EveryMessage && !self.claim_idempotency(&key) {
                         debug!(rule = %rule.id, subject, "duplicate within idempotency window, skipping");
                         continue;
                     }
                     debug!(rule = %rule.id, subject, "rule matched");
                     match self.fire(rule, subject, &payload).await {
-                        Ok(()) => self.record_firing(rule, subject, &key).await,
+                        Ok(()) => {
+                            self.conditions.mark_fired(rule);
+                            self.record_firing(rule, subject, &key).await;
+                        }
                         Err(e) => {
                             let reason = format!("{e:#}");
                             warn!(rule = %rule.id, error = %reason, "action dispatch failed");
@@ -191,7 +206,7 @@ impl Engine {
                     }
                 }
                 Ok(false) => {
-                    debug!(rule = %rule.id, subject, "condition false, skipping");
+                    debug!(rule = %rule.id, subject, "not due, skipping");
                 }
                 Err(e) => {
                     warn!(rule = %rule.id, error = %e, "expression evaluation failed");
@@ -606,7 +621,7 @@ mod tests {
         //     payload.args.target == "kitchen"
         let when = expr::parse(r#"payload.args.target == "kitchen""#).expect("parse");
         let payload = decode_payload(&sample_lights_on_intent_bytes());
-        let fired = expr::eval_bool_with_timeout(&when, &payload)
+        let fired = expr::eval_bool_with_timeout(&when, expr::Vars::from_payload(payload))
             .await
             .expect("eval");
         assert!(fired, "when should match for target=kitchen");
@@ -624,7 +639,7 @@ mod tests {
         }))
         .unwrap();
         let payload = decode_payload(&bedroom_intent);
-        let fired = expr::eval_bool_with_timeout(&when, &payload)
+        let fired = expr::eval_bool_with_timeout(&when, expr::Vars::from_payload(payload))
             .await
             .expect("eval");
         assert!(!fired, "when should not match for target=bedroom");
@@ -660,8 +675,10 @@ actions:
         // regardless of args.
         let when = expr::parse("true").expect("parse");
         let payload = decode_payload(&sample_cancel_intent_bytes());
-        assert!(expr::eval_bool_with_timeout(&when, &payload)
-            .await
-            .expect("eval"));
+        assert!(
+            expr::eval_bool_with_timeout(&when, expr::Vars::from_payload(payload))
+                .await
+                .expect("eval")
+        );
     }
 }

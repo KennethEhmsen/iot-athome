@@ -1,0 +1,20 @@
+# Weather → light. Needs the weather-poller plugin; `home` is its default
+# device name. overcast-lamp-off.yaml is the other half.
+#
+# Checked on every cloud cover report, which is every 10 minutes. `inputs`
+# adds the last known daylight. `becomes_true` makes the rule fire when the
+# condition becomes true and not again until it has been false, so a lamp you turn off yourself stays off
+# until the next overcast spell.
+id: overcast-lamp-on
+description: Turn the kitchen bulb on when it is overcast during the day.
+triggers:
+  - device.weather.home.cloud_cover.state
+inputs:
+  daylight: device.weather.home.daylight.state
+when: "payload.value >= 90 && daylight.value && now.hour >= 7 && now.hour < 23"
+fire: becomes_true
+actions:
+  - !publish
+    subject: cmd.zigbee2mqtt.kitchen-bulb.switch
+    iot_type: iot.device.v1.Command
+    payload: { action: "on" }

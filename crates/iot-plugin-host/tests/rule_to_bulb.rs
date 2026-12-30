@@ -8,6 +8,8 @@
 //!   ─ device.zigbee2mqtt.kitchen-bulb.switch.state ─NATS─► test
 //! ```
 //!
+//! The weather test enters at `device.weather.home.…` instead.
+//!
 //! NATS (mTLS, as `iot_bus` requires) and Mosquitto run in containers.
 //! Skipped when no container runtime is available.
 
@@ -20,6 +22,7 @@ use std::time::Duration;
 use common::{container_runtime, install_plugin, repo_root, start_nats, write_certs};
 use futures::StreamExt as _;
 use iot_automation::engine::Engine;
+use iot_automation::expr::LocalTime;
 use iot_automation::rule;
 use iot_bus::Bus;
 use iot_plugin_host::mqtt::{MqttBroker, MqttBrokerConfig, MqttRouter};
@@ -124,17 +127,25 @@ async fn send(bus: &Bus, entity: &str, action: &str, value: Option<prost_types::
     .unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn intent_turns_the_bulb_on_through_the_example_rule() {
-    if !container_runtime() {
-        return;
-    }
+/// Everything between the bus and the bulb. Dropping it stops the containers.
+struct House {
+    bus: Bus,
+    /// The bulb's switch state on the bus.
+    states: async_nats::Subscriber,
+    plugin_dir: tempfile::TempDir,
+    _certs: tempfile::TempDir,
+    _nats: ContainerAsync<GenericImage>,
+    _mosquitto: ContainerAsync<GenericImage>,
+}
 
+/// Start the broker, plugin host, example rules and fake bulb, and wait until
+/// the bulb has reported that it's off. For the rules it's always noon.
+async fn start_house() -> House {
     let plugin_dir = tempfile::tempdir().unwrap();
     install_plugin("zigbee2mqtt-adapter", plugin_dir.path());
     let certs = tempfile::tempdir().unwrap();
     write_certs(certs.path());
-    let ((_nats, bus_cfg), (_mosquitto, mqtt_port)) =
+    let ((nats, bus_cfg), (mosquitto, mqtt_port)) =
         tokio::join!(start_nats(certs.path()), start_mosquitto());
 
     let bus = Bus::connect(bus_cfg).await.expect("connect bus");
@@ -166,11 +177,77 @@ async fn intent_turns_the_bulb_on_through_the_example_rule() {
     ));
 
     let rules = rule::load_dir(&repo_root().join("examples/rules")).unwrap();
-    tokio::spawn(Engine::new(rules, bus.clone()).run());
+    let noon = || LocalTime {
+        hour: 12,
+        minute: 0,
+    };
+    tokio::spawn(Engine::new(rules, bus.clone()).with_clock(noon).run());
 
     // The bulb is off, and the adapter is up and has seen its real name.
     spawn_fake_bulb(mqtt_port);
     wait_for_switch(&mut states, false).await;
+    House {
+        bus,
+        states,
+        plugin_dir,
+        _certs: certs,
+        _nats: nats,
+        _mosquitto: mosquitto,
+    }
+}
+
+/// Publish a weather value the way the weather plugin does.
+async fn report_weather(bus: &Bus, entity: &str, value: prost_types::Value) {
+    let state = EntityState {
+        value: Some(value),
+        ..Default::default()
+    };
+    bus.publish_proto(
+        &format!("device.weather.home.{entity}.state"),
+        "iot.device.v1.EntityState",
+        state.encode_to_vec(),
+        None,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overcast_weather_turns_the_bulb_on_and_a_clear_sky_off() {
+    if !container_runtime() {
+        return;
+    }
+    let mut house = start_house().await;
+    let (bus, states) = (&house.bus, &mut house.states);
+
+    report_weather(bus, "daylight", true.into()).await;
+    report_weather(bus, "cloud_cover", 100.0.into()).await;
+    wait_for_switch(states, true).await;
+
+    // Turned off by hand, it stays off at the next overcast report.
+    send(bus, "switch", "off", None).await;
+    wait_for_switch(states, false).await;
+    let mut commands = bus.raw().subscribe("cmd.>").await.unwrap();
+    report_weather(bus, "cloud_cover", 98.0.into()).await;
+    let quiet = tokio::time::timeout(Duration::from_secs(2), commands.next()).await;
+    assert!(quiet.is_err(), "the rule fired again: {quiet:?}");
+
+    // Clear sky turns it off, the next overcast spell on again.
+    send(bus, "switch", "on", None).await;
+    wait_for_switch(states, true).await;
+    report_weather(bus, "cloud_cover", 20.0.into()).await;
+    wait_for_switch(states, false).await;
+    report_weather(bus, "cloud_cover", 95.0.into()).await;
+    wait_for_switch(states, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn intent_turns_the_bulb_on_through_the_example_rule() {
+    if !container_runtime() {
+        return;
+    }
+    let mut house = start_house().await;
+    let (bus, states) = (house.bus.clone(), &mut house.states);
 
     // What `iot-voice send "turn on the kitchen light"` publishes.
     let intent = serde_json::json!({
@@ -181,7 +258,7 @@ async fn intent_turns_the_bulb_on_through_the_example_rule() {
         .publish("command.intent.lights.on", intent.to_string().into())
         .await
         .unwrap();
-    wait_for_switch(&mut states, true).await;
+    wait_for_switch(states, true).await;
 
     // A bad command is refused without taking the adapter down …
     for bad in ["{}", "not json"] {
@@ -196,7 +273,7 @@ async fn intent_turns_the_bulb_on_through_the_example_rule() {
     }
     // … so a direct typed command, as a panel would send, still works.
     send(&bus, "switch", "turn_off", None).await;
-    wait_for_switch(&mut states, false).await;
+    wait_for_switch(states, false).await;
 
     // Brightness and colour, as the gateway sends them, come back in the
     // units they were sent in.
@@ -218,5 +295,5 @@ async fn intent_turns_the_bulb_on_through_the_example_rule() {
         send(&bus, entity, "set_value", Some(value.clone())).await;
         wait_for(&mut reports, value).await;
     }
-    assert!(!supervisor::is_dead_lettered(plugin_dir.path()));
+    assert!(!supervisor::is_dead_lettered(house.plugin_dir.path()));
 }

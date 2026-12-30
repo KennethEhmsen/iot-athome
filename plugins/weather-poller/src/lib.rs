@@ -18,6 +18,7 @@ use iot_plugin_sdk_rust::{setting, DEVICE_SCHEMA_VERSION, TIMER_SUBJECT};
 use iot_proto_core::iot::device::v1::EntityState;
 use iot_proto_core::Ulid;
 use prost::Message as _;
+use prost_types::value::Kind;
 
 use forecast::Location;
 
@@ -51,7 +52,21 @@ fn poll() -> Result<(), PluginError> {
     }
     let current = forecast::parse(&response.body).map_err(|e| error("weather.bad_response", e))?;
 
-    for (entity, value) in &current.values {
+    // Daylight first, so a rule that combines it with another value never sees
+    // a new value with old daylight.
+    let states: Vec<(&str, Kind)> = current
+        .daylight
+        .map(|up| ("daylight", Kind::BoolValue(up)))
+        .into_iter()
+        .chain(
+            current
+                .values
+                .iter()
+                .map(|(entity, v)| (*entity, Kind::NumberValue(*v))),
+        )
+        .collect();
+    let count = states.len();
+    for (entity, kind) in states {
         let state = EntityState {
             device_id: Some(Ulid {
                 value: location.name.clone(),
@@ -59,9 +74,7 @@ fn poll() -> Result<(), PluginError> {
             entity_id: Some(Ulid {
                 value: format!("{}::{entity}", location.name),
             }),
-            value: Some(prost_types::Value {
-                kind: Some(prost_types::value::Kind::NumberValue(*value)),
-            }),
+            value: Some(prost_types::Value { kind: Some(kind) }),
             at: Some(prost_types::Timestamp {
                 seconds: current.time,
                 nanos: 0,
@@ -77,7 +90,7 @@ fn poll() -> Result<(), PluginError> {
     log::emit(
         log::Level::Info,
         TARGET,
-        &format!("published {} values", current.values.len()),
+        &format!("published {count} values"),
     );
     Ok(())
 }

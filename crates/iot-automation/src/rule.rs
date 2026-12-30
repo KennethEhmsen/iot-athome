@@ -24,6 +24,8 @@
 //! This module covers the parse-and-validate surface only; see
 //! [`crate::engine`] for the loop that fires the actions.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -50,7 +52,11 @@ pub enum RuleError {
 /// Raw (YAML-shaped) rule; doesn't yet contain the compiled `when`
 /// expression. Crosses the deserialisation boundary; converted into
 /// a [`Rule`] via `compile`.
+///
+/// Unknown fields are rejected: a misspelt `fire` would otherwise fire on
+/// every message.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RawRule {
     pub id: String,
     #[serde(default)]
@@ -58,8 +64,15 @@ pub struct RawRule {
     /// NATS subject patterns that wake this rule. Each inbound message
     /// matching any pattern runs the `when` expression.
     pub triggers: Vec<String>,
+    /// Name → `device.…` subject. `when` sees the last payload of each under
+    /// its name, and is false until all of them have reported. They don't
+    /// wake the rule; `triggers` do.
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
     /// The expression. Must evaluate to a boolean.
     pub when: String,
+    #[serde(default)]
+    pub fire: Fire,
     pub actions: Vec<RawAction>,
     /// Idempotency template. Rendered per firing; duplicate keys
     /// inside the engine's rolling cache short-circuit.
@@ -67,6 +80,31 @@ pub struct RawRule {
     /// to store verbatim — W2.2 fills this in.
     #[serde(default)]
     pub idempotency: String,
+}
+
+/// How often a rule fires while its condition is true.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fire {
+    /// On every trigger.
+    #[default]
+    EveryMessage,
+    /// When the condition becomes true, and not again until it has been false.
+    BecomesTrue,
+}
+
+/// Names that already mean something in `when`, so no input can take them.
+/// `sun` is reserved for later. CEL's own keywords don't parse as a name.
+const RESERVED_NAMES: [&str; 6] = ["payload", "now", "sun", "true", "false", "null"];
+
+/// Can `when` refer to an input by this name?
+fn is_valid_input_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && !RESERVED_NAMES.contains(&name)
+        && expr::parse(name).is_ok()
 }
 
 /// Action the rule emits when `when` passes.
@@ -111,7 +149,9 @@ pub struct Rule {
     pub id: String,
     pub description: String,
     pub triggers: Vec<String>,
+    pub inputs: BTreeMap<String, String>,
     pub when: Expr,
+    pub fire: Fire,
     pub actions: Vec<RawAction>,
     pub idempotency: String,
 }
@@ -155,6 +195,27 @@ impl Rule {
                 msg: "rule must declare at least one trigger".into(),
             });
         }
+        if let Some(name) = raw.inputs.keys().find(|n| !is_valid_input_name(n)) {
+            return Err(RuleError::Validation {
+                msg: format!(
+                    "input name `{name}` must be a-z, 0-9 and `_`, and not a reserved word"
+                ),
+                rule: raw.id,
+            });
+        }
+        // Anything else would leave the rule waiting for a value forever.
+        if let Some((name, subject)) = raw
+            .inputs
+            .iter()
+            .find(|(_, s)| !s.starts_with("device.") || s.contains(['*', '>']))
+        {
+            return Err(RuleError::Validation {
+                rule: raw.id,
+                msg: format!(
+                    "input `{name}` must be one `device.…` subject without wildcards, got `{subject}`"
+                ),
+            });
+        }
         if raw.actions.is_empty() {
             return Err(RuleError::Validation {
                 rule: raw.id,
@@ -170,7 +231,9 @@ impl Rule {
             id: raw.id,
             description: raw.description,
             triggers: raw.triggers,
+            inputs: raw.inputs,
             when,
+            fire: raw.fire,
             actions: raw.actions,
             idempotency: raw.idempotency,
         })
@@ -255,8 +318,8 @@ actions:
         let rule = Rule::from_yaml(KITCHEN_FAN).expect("parse");
         let hot = serde_json::json!({"value": 28.0});
         let cold = serde_json::json!({"value": 18.0});
-        assert!(expr::eval_bool(&rule.when, &hot).unwrap());
-        assert!(!expr::eval_bool(&rule.when, &cold).unwrap());
+        assert!(expr::eval_bool(&rule.when, &expr::Vars::from_payload(hot)).unwrap());
+        assert!(!expr::eval_bool(&rule.when, &expr::Vars::from_payload(cold)).unwrap());
     }
 
     #[test]
@@ -324,6 +387,39 @@ actions:
 "#;
         let err = Rule::from_yaml(src).expect_err("should fail");
         assert!(matches!(err, RuleError::Validation { .. }));
+    }
+
+    #[test]
+    fn rejects_inputs_that_would_never_report() {
+        for subject in [
+            "command.intent.lights.on",
+            "device.weather.*.humidity.state",
+        ] {
+            let src = format!(
+                "id: x\ntriggers: [t]\ninputs: {{a: '{subject}'}}\nwhen: 'true'\n\
+                 actions: [!log {{level: info, message: hi}}]\n"
+            );
+            let err = Rule::from_yaml(&src).expect_err("should fail");
+            assert!(err.to_string().contains("input `a`"), "{err}");
+        }
+    }
+
+    #[test]
+    fn rejects_input_names_when_cannot_use() {
+        for name in ["payload", "now", "a-b", "in", "true", "2x"] {
+            let src = format!(
+                "id: x\ntriggers: [t]\ninputs: {{'{name}': device.a.b.c.state}}\nwhen: 'true'\n\
+                 actions: [!log {{level: info, message: hi}}]\n"
+            );
+            let err = Rule::from_yaml(&src).expect_err(name);
+            assert!(err.to_string().contains("input name"), "{err}");
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_rule_field() {
+        let typo = format!("{KITCHEN_FAN}fires: becomes_true\n");
+        assert!(matches!(Rule::from_yaml(&typo), Err(RuleError::Yaml(_))));
     }
 
     #[test]
