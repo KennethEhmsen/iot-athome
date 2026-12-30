@@ -44,7 +44,9 @@ export default defineConfig({
         runtimeCaching: [
           {
             urlPattern: /\/api\/v1\/devices/,
-            handler: "StaleWhileRevalidate",
+            // Not StaleWhileRevalidate: a device just put in a room would be
+            // missing there until the page is loaded once more.
+            handler: "NetworkFirst",
             options: { cacheName: "api-devices" },
           },
         ],
