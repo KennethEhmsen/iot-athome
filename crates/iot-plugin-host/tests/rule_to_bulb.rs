@@ -122,15 +122,15 @@ fn install_adapter(dest: &Path) {
     .unwrap();
 }
 
-/// zigbee2mqtt with one bulb: reports OFF until told otherwise, then
-/// reports whatever `set` asked for.
+/// zigbee2mqtt with one bulb: starts OFF, merges in whatever `set` asks for
+/// and reports the result.
 fn spawn_fake_bulb(port: u16) {
     let mut opts = MqttOptions::new("fake-bulb", "localhost", port);
     opts.set_keep_alive(Duration::from_secs(5));
     let (client, mut events) = AsyncClient::new(opts, 16);
     tokio::spawn(async move {
         let topic = format!("zigbee2mqtt/{BULB}");
-        let mut state = serde_json::json!({"state": "OFF"});
+        let mut state = serde_json::json!({"state": "OFF", "brightness": 254});
         client
             .subscribe(format!("{topic}/set"), QoS::AtLeastOnce)
             .await
@@ -140,7 +140,9 @@ fn spawn_fake_bulb(port: u16) {
             tokio::select! {
                 event = events.poll() => {
                     if let Event::Incoming(Packet::Publish(p)) = event.expect("fake bulb mqtt") {
-                        state = serde_json::from_slice(&p.payload).expect("set body is JSON");
+                        let set: serde_json::Map<_, _> =
+                            serde_json::from_slice(&p.payload).expect("set body is JSON");
+                        state.as_object_mut().unwrap().extend(set);
                     }
                 }
                 _ = report.tick() => {
@@ -153,18 +155,39 @@ fn spawn_fake_bulb(port: u16) {
 
 /// Wait until the bulb's bus state is `on`.
 async fn wait_for_switch(states: &mut async_nats::Subscriber, on: bool) {
-    let want = Some(prost_types::value::Kind::BoolValue(on));
+    wait_for(states, on.into()).await;
+}
+
+/// Wait until an entity's bus state is `want`.
+async fn wait_for(states: &mut async_nats::Subscriber, want: prost_types::Value) {
     tokio::time::timeout(WAIT, async {
         loop {
             let msg = states.next().await.expect("subscription open");
             let state = EntityState::decode(msg.payload.as_ref()).expect("EntityState");
-            if state.value.and_then(|v| v.kind) == want {
+            if state.value.as_ref() == Some(&want) {
                 return;
             }
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("bulb never reported on={on}"));
+    .unwrap_or_else(|_| panic!("bulb never reported {want:?}"));
+}
+
+/// Send a typed command, as the gateway does.
+async fn send(bus: &Bus, entity: &str, action: &str, value: Option<prost_types::Value>) {
+    let command = iot_proto::iot::device::v1::Command {
+        action: action.into(),
+        value,
+        ..Default::default()
+    };
+    bus.publish_proto(
+        &format!("cmd.zigbee2mqtt.kitchen-bulb.{entity}"),
+        "iot.device.v1.Command",
+        command.encode_to_vec(),
+        None,
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -239,18 +262,28 @@ async fn intent_turns_the_bulb_on_through_the_example_rule() {
         .unwrap();
     }
     // … so a direct typed command, as a panel would send, still works.
-    let off = iot_proto::iot::device::v1::Command {
-        action: "turn_off".into(),
-        ..Default::default()
-    };
-    bus.publish_proto(
-        "cmd.zigbee2mqtt.kitchen-bulb.switch",
-        "iot.device.v1.Command",
-        off.encode_to_vec(),
-        None,
-    )
-    .await
-    .unwrap();
+    send(&bus, "switch", "turn_off", None).await;
     wait_for_switch(&mut states, false).await;
+
+    // Brightness and colour, as the gateway sends them, come back in the
+    // units they were sent in.
+    let color = prost_types::Value {
+        kind: Some(prost_types::value::Kind::StructValue(prost_types::Struct {
+            fields: [
+                ("hue".to_owned(), 120.0.into()),
+                ("saturation".to_owned(), 80.0.into()),
+            ]
+            .into(),
+        })),
+    };
+    for (entity, value) in [("brightness", 40.0.into()), ("color", color)] {
+        let mut reports = bus
+            .raw()
+            .subscribe(format!("device.zigbee2mqtt.kitchen-bulb.{entity}.state"))
+            .await
+            .unwrap();
+        send(&bus, entity, "set_value", Some(value.clone())).await;
+        wait_for(&mut reports, value).await;
+    }
     assert!(!supervisor::is_dead_lettered(plugin_dir.path()));
 }

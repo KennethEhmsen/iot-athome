@@ -63,10 +63,12 @@ const SERVICES: &[ServiceAcl] = &[
     },
     ServiceAcl {
         name: "gateway",
-        // On/off from the panel (`COMMANDABLE` in the gateway's command
+        // On/off, brightness and colour from the panel (`COMMANDABLE` in the gateway's command
         // handler), and reading the retained state.
         publish: &[
             "cmd.zigbee2mqtt.*.switch",
+            "cmd.zigbee2mqtt.*.brightness",
+            "cmd.zigbee2mqtt.*.color",
             "$JS.API.STREAM.INFO.DEVICE_STATE",
             "$JS.API.STREAM.MSG.GET.DEVICE_STATE",
             "$JS.API.CONSUMER.CREATE.DEVICE_STATE",

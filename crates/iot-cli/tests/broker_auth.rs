@@ -162,9 +162,17 @@ async fn services_get_their_subjects_and_nothing_else() {
     publish(&automation, "cmd.zigbee2mqtt.bulb.switch", "on").await;
     assert_eq!(next(&mut commands, ARRIVES).await.unwrap().payload, "on");
 
-    // The gateway faces the network: on/off for Zigbee devices, no more.
-    publish(&gateway, "cmd.zigbee2mqtt.bulb.switch", "off").await;
-    assert_eq!(next(&mut commands, ARRIVES).await.unwrap().payload, "off");
+    // The gateway faces the network: on/off, brightness and colour for
+    // Zigbee devices, no more.
+    for subject in [
+        "cmd.zigbee2mqtt.bulb.switch",
+        "cmd.zigbee2mqtt.bulb.brightness",
+        "cmd.zigbee2mqtt.bulb.color",
+    ] {
+        publish(&gateway, subject, "x").await;
+        let got = next(&mut commands, ARRIVES).await.unwrap();
+        assert_eq!(got.subject.as_str(), subject);
+    }
     publish(&gateway, "cmd.zigbee2mqtt.front-door.lock", "unlock").await;
     publish(&gateway, "cmd.other.bulb.switch", "off").await;
     assert!(next(&mut commands, STAYS_SILENT).await.is_none());

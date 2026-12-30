@@ -61,7 +61,14 @@ You need Docker, Rust, and Node.js 24 (Zigbee2MQTT accepts 22.2 or newer).
 
 7. `./target/release/iotctl device list` should show `zigbee2mqtt  kitchen-bulb`.
 
-Only on, off and toggle work so far. Dimming and colour are not implemented.
+The panel's *Devices* page shows a switch for the bulb, and sliders if it reports brightness or colour. A rule can set them too:
+
+| Subject | Payload |
+|---|---|
+| `cmd.zigbee2mqtt.<name>.brightness` | `{"action": "set_value", "value": 40}` (percent, 1-100) |
+| `cmd.zigbee2mqtt.<name>.color` | `{"action": "set_value", "value": {"hue": 120, "saturation": 80}}` (0-360, 0-100) |
+
+White tone (colour temperature) is not implemented.
 
 ## If it doesn't work
 
