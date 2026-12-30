@@ -73,6 +73,25 @@ tls { cert_file: "/c/leaf.crt", key_file: "/c/leaf.key", ca_file: "/c/ca.crt", v
     (nats, cfg)
 }
 
+// Not every test file that shares this module talks MQTT.
+#[allow(dead_code)]
+pub async fn start_mosquitto() -> (ContainerAsync<GenericImage>, u16) {
+    let mosquitto = GenericImage::new("eclipse-mosquitto", "2.0.18")
+        .with_exposed_port(ContainerPort::Tcp(1883))
+        // Not "mosquitto version": it logs that before it opens the port.
+        .with_wait_for(WaitFor::message_on_stderr(" running"))
+        .with_cmd(["mosquitto", "-c", "/m.conf"])
+        .with_copy_to(
+            "/m.conf",
+            b"listener 1883 0.0.0.0\nallow_anonymous true\n".to_vec(),
+        )
+        .start()
+        .await
+        .expect("start mosquitto");
+    let port = mosquitto.get_host_port_ipv4(1883).await.unwrap();
+    (mosquitto, port)
+}
+
 /// Build a plugin and lay it out as `iotctl plugin install` would.
 pub fn install_plugin(name: &str, dest: &Path) {
     let src = repo_root().join("plugins").join(name);

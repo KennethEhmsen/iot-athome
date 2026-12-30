@@ -19,7 +19,9 @@ mod common;
 
 use std::time::Duration;
 
-use common::{container_runtime, install_plugin, repo_root, start_nats, write_certs};
+use common::{
+    container_runtime, install_plugin, repo_root, start_mosquitto, start_nats, write_certs,
+};
 use futures::StreamExt as _;
 use iot_automation::api::Api;
 use iot_automation::dir::Dir;
@@ -38,34 +40,13 @@ use iot_proto::iot::automation::v1::{
 use iot_proto::iot::device::v1::EntityState;
 use prost::Message as _;
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
-use testcontainers::{
-    core::{ContainerPort, WaitFor},
-    runners::AsyncRunner,
-    ContainerAsync, GenericImage, ImageExt,
-};
+use testcontainers::{ContainerAsync, GenericImage};
 
 const WAIT: Duration = Duration::from_secs(20);
 
 /// Mixed case on purpose: bus subjects are lowercase, zigbee2mqtt's topics
 /// are not.
 const BULB: &str = "Kitchen-Bulb";
-
-async fn start_mosquitto() -> (ContainerAsync<GenericImage>, u16) {
-    let mosquitto = GenericImage::new("eclipse-mosquitto", "2.0.18")
-        .with_exposed_port(ContainerPort::Tcp(1883))
-        // Not "mosquitto version": it logs that before it opens the port.
-        .with_wait_for(WaitFor::message_on_stderr(" running"))
-        .with_cmd(["mosquitto", "-c", "/m.conf"])
-        .with_copy_to(
-            "/m.conf",
-            b"listener 1883 0.0.0.0\nallow_anonymous true\n".to_vec(),
-        )
-        .start()
-        .await
-        .expect("start mosquitto");
-    let port = mosquitto.get_host_port_ipv4(1883).await.unwrap();
-    (mosquitto, port)
-}
 
 /// zigbee2mqtt with one bulb: starts OFF, merges in whatever `set` asks for
 /// and reports the result.

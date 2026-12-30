@@ -27,7 +27,7 @@ A snapshot, not a source of truth: the code, the ADRs and the milestone plans wi
 | Plugin | State |
 |---|---|
 | `zigbee2mqtt-adapter` | Reads and controls (on/off/toggle, brightness, colour) |
-| `sdr433-adapter` | Reads (433 MHz sensors through rtl_433) |
+| `sdr433-adapter` | Reads 433 MHz sensors through rtl_433, also door, leak and smoke sensors that only send a code ([setup](../plugins/sdr433-adapter/README.md)). Not yet tested with real sensors. |
 | `weather-poller` | Publishes current weather from Open-Meteo every 10 minutes ([setup](../plugins/weather-poller/README.md)) |
 | `matter-bridge` | Scaffold: logs messages, translates nothing ([plan](MATTER-PLAN.md)) |
 | `power-meter-3ph` | Manifest only |

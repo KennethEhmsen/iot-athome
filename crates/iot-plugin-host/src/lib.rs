@@ -398,7 +398,8 @@ mod tests {
     fn plugin_config_can_be_one_environment_variable() {
         std::env::set_var(
             "PCFG_TEST_PLUGIN_CONFIG",
-            "{weather-poller={latitude=55.68,longitude=12,name=\"home\"}}",
+            "{weather-poller={latitude=55.68,longitude=12,name=\"home\"},\
+             sdr433-adapter={sensors=\"front-door open=abcde7 closed=abcdec; hall smoke=54321f\"}}",
         );
         let cfg: Config = iot_config::load(&iot_config::Paths {
             env_prefix: "PCFG_TEST_".into(),
@@ -410,5 +411,9 @@ mod tests {
         assert_eq!(text("latitude"), "55.68");
         assert_eq!(text("longitude"), "12");
         assert_eq!(text("name"), "home");
+        assert_eq!(
+            cfg.plugin_config["sdr433-adapter"]["sensors"].to_string(),
+            "front-door open=abcde7 closed=abcdec; hall smoke=54321f"
+        );
     }
 }
