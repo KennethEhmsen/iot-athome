@@ -146,6 +146,16 @@
       }
     },
 
+    "schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["interval_seconds"],
+      "description": "Wake the plugin at a fixed interval: the host calls on-message with subject 'host.timer' right after init and then every interval_seconds.",
+      "properties": {
+        "interval_seconds": { "type": "integer", "minimum": 10 }
+      }
+    },
+
     "signatures": {
       "type": "array",
       "minItems": 1,

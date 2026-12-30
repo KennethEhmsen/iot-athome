@@ -251,8 +251,11 @@ pub async fn supervise(
         } else {
             DEFAULT_FUEL_PER_CALL
         };
+        let every = manifest
+            .schedule
+            .map(|s| Duration::from_secs(s.interval_seconds));
         let PluginHandle { id, tx, join } =
-            spawn_plugin_task(manifest.id.clone(), store, plugin, fuel_per_call);
+            spawn_plugin_task(manifest.id.clone(), store, plugin, fuel_per_call, every);
 
         // Deliver the manifest's `bus.subscribe` subjects to the mailbox.
         // Messages that arrive during init() wait there.

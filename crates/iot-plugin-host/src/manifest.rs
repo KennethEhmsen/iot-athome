@@ -27,7 +27,13 @@ pub enum ManifestError {
     UnsupportedSchema(u32),
     #[error("unsupported runtime `{0}` (host supports: wasm-component)")]
     UnsupportedRuntime(String),
+    #[error("schedule.interval_seconds is {0}, must be at least {MIN_INTERVAL_SECONDS}")]
+    IntervalTooShort(u64),
 }
+
+/// Shortest allowed `schedule.interval_seconds`, so a typo can't make a
+/// plugin hammer someone else's API.
+pub const MIN_INTERVAL_SECONDS: u64 = 10;
 
 /// Strongly-typed subset of the plugin manifest.
 #[derive(Debug, Clone, Deserialize)]
@@ -45,6 +51,9 @@ pub struct Manifest {
     pub capabilities: CapabilityMap,
     #[serde(default)]
     pub resources: Resources,
+    /// Ask the host to wake the plugin at a fixed interval.
+    #[serde(default)]
+    pub schedule: Option<Schedule>,
     /// Signature claim metadata. Multiple entries are allowed (e.g. one
     /// cosign-keyless + one signed-by-key claim). The plugin host doesn't
     /// trust the manifest's claims by themselves — they're informational
@@ -52,6 +61,14 @@ pub struct Manifest {
     /// out-of-band cosign-style verification at install time.
     #[serde(default)]
     pub signatures: Vec<SignatureClaim>,
+}
+
+/// Timer request. The host calls `on-message` with the subject
+/// [`crate::runtime::TIMER_SUBJECT`] right after `init` and then every
+/// `interval_seconds`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Schedule {
+    pub interval_seconds: u64,
 }
 
 /// One element of `manifest.signatures[]`. Mirrors `cosign sign-blob` +
@@ -97,27 +114,22 @@ impl Manifest {
     /// schema_version + runtime.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, ManifestError> {
         let bytes = std::fs::read(path.as_ref())?;
-        let m: Self = serde_yaml::from_slice(&bytes)?;
-        if m.schema_version != 1 {
-            return Err(ManifestError::UnsupportedSchema(m.schema_version));
-        }
-        if m.runtime != "wasm-component" {
-            return Err(ManifestError::UnsupportedRuntime(m.runtime));
-        }
-        Ok(m)
+        enforce(serde_yaml::from_slice(&bytes)?)
     }
 }
 
-/// Apply the same validation rules [`Manifest::load`] does, on an
-/// already-parsed instance. Used by the tests so they can construct a
-/// Manifest from an in-memory string.
-#[cfg(test)]
+/// The validation rules of [`Manifest::load`], on an already-parsed instance.
 fn enforce(m: Manifest) -> Result<Manifest, ManifestError> {
     if m.schema_version != 1 {
         return Err(ManifestError::UnsupportedSchema(m.schema_version));
     }
     if m.runtime != "wasm-component" {
         return Err(ManifestError::UnsupportedRuntime(m.runtime));
+    }
+    if let Some(s) = m.schedule {
+        if s.interval_seconds < MIN_INTERVAL_SECONDS {
+            return Err(ManifestError::IntervalTooShort(s.interval_seconds));
+        }
     }
     Ok(m)
 }
@@ -153,6 +165,22 @@ resources:
         assert_eq!(m.entrypoint, "plugin.wasm");
         assert_eq!(m.capabilities.bus.publish, vec!["device.demo-echo.>"]);
         assert_eq!(m.resources.memory_mb_max, 32);
+    }
+
+    #[test]
+    fn schedule_is_optional_and_has_a_floor() {
+        let m: Manifest = serde_yaml::from_str(DEMO_ECHO).expect("parse");
+        assert_eq!(enforce(m).expect("valid").schedule, None);
+
+        let with = |s: u64| {
+            let src = format!("{DEMO_ECHO}schedule:\n  interval_seconds: {s}\n");
+            enforce(serde_yaml::from_str(&src).expect("parse"))
+        };
+        assert_eq!(
+            with(600).expect("valid").schedule.unwrap().interval_seconds,
+            600
+        );
+        assert!(matches!(with(1), Err(ManifestError::IntervalTooShort(1))));
     }
 
     #[test]

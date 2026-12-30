@@ -1,8 +1,8 @@
 [package]
 name = "weather-poller"
-version = "0.0.0-scaffold"
+version = "0.1.0"
 edition = "2021"
-description = "IoT-AtHome — demo WASM plugin exercising the ABI 1.4.0 net.http capability against Open-Meteo. Scaffold."
+description = "IoT-AtHome — WASM plugin that publishes current weather from Open-Meteo."
 publish = false
 
 [lib]

@@ -14,6 +14,13 @@ EXE=""
 [[ "${OS:-}" == "Windows_NT" ]] && EXE=".exe"
 mkdir -p var
 
+# Your own settings, such as the weather plugin's location. Not in git.
+if [[ -f var/dev.env ]]; then
+  set -a
+  source var/dev.env
+  set +a
+fi
+
 # `component` picks the client certificate, `service` the NATS creds.
 common_bus_env() {
   local component="$1" service="$2"
