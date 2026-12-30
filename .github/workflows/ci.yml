@@ -1,7 +1,7 @@
 # IoT-AtHome CI — per plan §5 and ADR-0006.
 #
 # Stages:
-#   preflight -> build-matrix -> test -> integration -> sbom -> vuln-scan -> sign -> reproducibility -> publish
+#   preflight -> build-matrix (+ plugins, panel) -> test -> integration -> sbom -> vuln-scan -> sign -> reproducibility -> publish
 #
 # Every feature PR must pass preflight through sbom. Sign/reproducibility/publish
 # gate tagged releases only.
@@ -44,11 +44,6 @@ jobs:
           components: rustfmt, clippy
       - uses: bufbuild/buf-action@v1
         with: { setup_only: true }
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '22'
-      - uses: pnpm/action-setup@v5
-        with: { version: 9 }
 
       - name: typos
         uses: crate-ci/typos@v1
@@ -65,12 +60,6 @@ jobs:
 
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: panel lint
-        if: hashFiles('panel/package.json') != ''
-        run: |
-          pnpm -C panel install --frozen-lockfile
-          pnpm -C panel lint
 
       - name: ml ruff
         if: hashFiles('services/ml/pyproject.toml') != ''
@@ -90,10 +79,9 @@ jobs:
         target:
           - x86_64-unknown-linux-gnu
           - aarch64-unknown-linux-gnu
-          # wasm32-wasip2 returns in M2 when we have actual WASM plugins.
-          # The workspace root pulls sqlx / wasmtime / async-nats, none of
-          # which target wasip2; a dedicated plugin build matrix lands with
-          # the SDK's WIT world.
+          # wasm32-wasip2 is covered by the `plugins` job: the workspace
+          # root pulls sqlx / wasmtime / async-nats, none of which target
+          # wasip2.
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -115,6 +103,78 @@ jobs:
           name: binaries-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/iot-*
           if-no-files-found: ignore
+
+  # -------------------- 2b. WASM plugins --------------------
+  # Plugins sit outside the cargo workspace, so none of the `--workspace`
+  # commands above see them. Every plugins/*/Cargo.toml is picked up, so a
+  # new plugin needs no change here.
+  plugins:
+    name: plugins
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # One shared target dir: common dependencies compile once, not per plugin.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/plugins
+    steps:
+      - uses: actions/checkout@v6
+      # The toolchain and the wasm32-wasip2 target come from rust-toolchain.toml.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.84.0
+      - name: fmt, clippy, build (wasm32-wasip2)
+        run: |
+          for manifest in plugins/*/Cargo.toml; do
+            dir="$(dirname "$manifest")"
+            echo "::group::$dir"
+            # cd: each plugin pins its target in its own .cargo/config.toml.
+            (cd "$dir" && cargo fmt --check \
+              && cargo clippy --release --locked -- -D warnings \
+              && cargo build --release --locked)
+            echo "::endgroup::"
+          done
+      - name: unit tests (host target)
+        run: |
+          for manifest in plugins/*/Cargo.toml; do
+            dir="$(dirname "$manifest")"
+            echo "::group::$dir"
+            (cd "$dir" && cargo test --locked --target x86_64-unknown-linux-gnu)
+            echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: plugins-wasm
+          path: target/plugins/wasm32-wasip2/release/*.wasm
+          if-no-files-found: error
+
+  # -------------------- 2c. Panel --------------------
+  panel:
+    name: panel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: panel
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v5
+        with: { version: 9 }
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: panel/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: lint
+        run: pnpm lint
+      - name: test
+        run: pnpm test
+      - name: build
+        run: pnpm build
+      # Last, so a new advisory doesn't hide a real test or build failure.
+      # Moderate and low findings don't block; `pnpm -C panel audit` lists them.
+      - name: audit
+        run: pnpm audit --audit-level high
 
   # -------------------- 3. Unit tests --------------------
   test:
@@ -214,7 +274,7 @@ jobs:
   sign:
     name: sign
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, sbom, vuln, integration]
+    needs: [build, plugins, panel, sbom, vuln, integration]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

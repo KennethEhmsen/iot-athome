@@ -15,7 +15,7 @@ default:
 
 # Run every check CI runs, locally, in the right order. Use this before
 # `git push` on **source changes** to avoid round-tripping through CI.
-ci-local: ci-preflight ci-build ci-test ci-audit
+ci-local: ci-preflight ci-build ci-test ci-plugins ci-panel ci-audit
 
 # Fast pre-push subset for **docs-only** changes (retros, READMEs, ADRs,
 # this Justfile). Just typos + fmt-check — ~5s vs. the multi-minute
@@ -32,6 +32,13 @@ ci-build:
 
 ci-test:
     cargo nextest run --workspace --all-targets
+
+# WASM plugins live outside the workspace; same steps as CI's `plugins` job.
+ci-plugins:
+    set -e; for m in plugins/*/Cargo.toml; do (cd "$(dirname "$m")" && cargo fmt --check && cargo clippy --release --locked -- -D warnings && cargo build --release --locked && cargo test --locked --target "$(rustc -vV | sed -n 's/^host: //p')"); done
+
+ci-panel: build-panel test-panel
+    pnpm -C panel audit --audit-level high
 
 ci-audit:
     cargo deny --all-features check
