@@ -42,6 +42,7 @@ ci-panel: build-panel test-panel
 
 ci-audit:
     cargo deny --all-features check
+    set -e; for m in plugins/*/Cargo.toml; do cargo deny --manifest-path "$m" --all-features --config deny.toml check -A advisory-not-detected advisories; done
 
 # Prereq: `cargo install typos-cli` (CI uses the crate-ci/typos GitHub
 # action which fetches its own binary; the local check needs the

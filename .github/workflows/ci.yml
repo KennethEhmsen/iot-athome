@@ -141,6 +141,15 @@ jobs:
             (cd "$dir" && cargo test --locked --target x86_64-unknown-linux-gnu)
             echo "::endgroup::"
           done
+      # Each plugin has its own Cargo.lock, which the `vuln` job doesn't read.
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-deny }
+      - name: advisories
+        run: |
+          for manifest in plugins/*/Cargo.toml; do
+            cargo deny --manifest-path "$manifest" --all-features --config deny.toml \
+              check -A advisory-not-detected advisories
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: plugins-wasm
