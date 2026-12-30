@@ -1,41 +1,77 @@
 //! Automation engine.
 //!
-//! Compiles declarative rules (YAML) into ready-to-evaluate shapes,
-//! evaluates their conditions through a small built-in expression
-//! language (M3 W2.1 subset — comparisons + boolean combinators, no
-//! function calls), and dispatches actions as idempotent bus publishes.
+//! Loads rules (YAML with CEL conditions), wakes them on device state,
+//! intents, clock times and the sun, and publishes what they ask for.
+//! `docs/adr/0019-automation-engine.md` explains the design.
 //!
-//! [`run`] is the service: it loads every rule in the rules directory and
-//! hands them to [`engine::Engine`]. `iotctl rule` manages that directory.
+//! [`run`] is the service. `iotctl rule` manages the rules directory.
 
 #![forbid(unsafe_code)]
 
-pub mod conditions;
+pub mod core;
 pub mod engine;
 pub mod expr;
 pub mod rule;
+pub mod store;
 pub mod template;
+pub mod time;
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
 use tracing::info;
 
+use crate::time::Location;
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
-    /// Directory of `*.yaml` rules, read once at startup. Same default and
-    /// `IOT_RULES_DIR` override as `iotctl rule`.
+    /// Directory of `*.yaml` rules. Changes take effect without a restart.
+    /// Same default and `IOT_RULES_DIR` override as `iotctl rule`.
     #[serde(default = "default_rules_dir")]
     pub rules_dir: PathBuf,
+    /// Timers, waiting runs and traces.
+    #[serde(default = "default_db")]
+    pub automation_db: PathBuf,
+    #[serde(default = "default_audit_path")]
+    pub automation_audit_path: PathBuf,
+    /// Where the house is, for `sun` in rules. Defaults to the weather
+    /// plugin's location.
+    #[serde(default)]
+    pub location: Option<Location>,
+    /// The plugin host's settings, only read for the default above.
+    #[serde(default)]
+    pub plugin_config: HashMap<String, HashMap<String, serde_json::Value>>,
     /// NATS connection. Rules trigger on and act through the bus, so the
     /// service refuses to start without it.
     #[serde(default)]
     pub bus: Option<iot_bus::Config>,
 }
 
+impl Config {
+    fn location(&self) -> Option<Location> {
+        self.location.or_else(|| {
+            let weather = self.plugin_config.get("weather-poller")?;
+            Some(Location {
+                latitude: weather.get("latitude")?.as_f64()?,
+                longitude: weather.get("longitude")?.as_f64()?,
+            })
+        })
+    }
+}
+
 fn default_rules_dir() -> PathBuf {
     "/var/lib/iotathome/rules".into()
+}
+
+fn default_db() -> PathBuf {
+    "var/automation.db".into()
+}
+
+fn default_audit_path() -> PathBuf {
+    "var/automation.audit.jsonl".into()
 }
 
 /// Run the automation service until Ctrl-C.
@@ -43,22 +79,39 @@ fn default_rules_dir() -> PathBuf {
 /// # Errors
 /// Missing bus config, unreachable bus, or an unreadable rules directory.
 pub async fn run(cfg: Config) -> Result<()> {
+    let location = cfg.location();
     let bus_cfg = cfg
         .bus
         .context("no bus configured — set IOT_BUS__URL and the cert paths")?;
-    let rules = rule::load_dir(&cfg.rules_dir)
-        .with_context(|| format!("read rules from {}", cfg.rules_dir.display()))?;
     info!(
         rules_dir = %cfg.rules_dir.display(),
-        loaded = rules.len(),
+        database = %cfg.automation_db.display(),
+        location_set = location.is_some(),
         "iot-automation starting"
     );
+    for path in [&cfg.automation_db, &cfg.automation_audit_path] {
+        if let Some(dir) = path.parent().filter(|d| *d != Path::new("")) {
+            tokio::fs::create_dir_all(dir)
+                .await
+                .with_context(|| format!("create {}", dir.display()))?;
+        }
+    }
+    let store = store::Store::open(&cfg.automation_db)
+        .await
+        .with_context(|| format!("open {}", cfg.automation_db.display()))?;
+    let audit = iot_audit::AuditLog::open(&cfg.automation_audit_path)
+        .await
+        .context("open audit log")?;
     let bus = iot_bus::Bus::connect(bus_cfg)
         .await
         .context("connect bus")?;
+    let engine = engine::Engine::from_dir(rule::RuleDir::new(cfg.rules_dir), bus)
+        .with_audit(Arc::new(audit))
+        .with_store(store)
+        .with_location(location);
 
     tokio::select! {
-        result = engine::Engine::new(rules, bus).run() => {
+        result = engine.run() => {
             result?;
             anyhow::bail!("bus subscription ended");
         }
@@ -66,4 +119,29 @@ pub async fn run(cfg: Config) -> Result<()> {
     }
     info!("iot-automation shutting down");
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn location_falls_back_to_the_weather_plugins() {
+        let read = |json: &str| {
+            serde_json::from_str::<Config>(json)
+                .unwrap()
+                .location()
+                .map(|l| (l.latitude, l.longitude))
+        };
+        let weather = r#""plugin_config": {"weather-poller": {"latitude": 55, "longitude": 12.5}}"#;
+        assert_eq!(read(&format!("{{{weather}}}")), Some((55.0, 12.5)));
+        assert_eq!(
+            read(&format!(
+                r#"{{{weather}, "location": {{"latitude": 1.0, "longitude": 2.0}}}}"#
+            )),
+            Some((1.0, 2.0))
+        );
+        assert_eq!(read("{}"), None);
+    }
 }

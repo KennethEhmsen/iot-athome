@@ -1,53 +1,17 @@
-//! Rule engine (M3 W2.2).
+//! Connects [`Core`], which decides what rules do, to the bus, the clock and
+//! the rules directory.
 //!
-//! Wires compiled [`Rule`]s to a live bus: subscribes to the union of
-//! all their trigger subjects, matches per-message, evaluates each
-//! rule's `when` expression against the decoded payload, and emits the
-//! configured actions back on the bus.
-//!
-//! Flow per inbound message:
-//!
-//! ```text
-//!   bus → on_message(subject, payload_bytes)
-//!       → for each rule where triggers_on(subject):
-//!            decoded = try_decode_payload(payload_bytes)
-//!            if conditions.is_due(rule, &decoded) { fire(rule) }
-//!       → fire(rule) dispatches each action, currently:
-//!            Publish → bus.publish_proto(...)
-//!            Log     → tracing::{info,warn,error,…}
-//! ```
-//!
-//! Hooks now covered (M3 W2 engine-polish slice):
-//!
-//! * Idempotency cache. A rolling `(rule_id, subject, payload_sha256)`
-//!   set with a 5-second TTL gates duplicate firings — chatty sensors
-//!   that publish the same payload multiple times per second don't
-//!   re-fire the same action. Entries prune on every check.
-//! * Audit entry per firing. When a rule fires, the engine appends a
-//!   `"automation.rule_fired"` entry carrying rule id, trigger
-//!   subject, action count, and the hash-truncated idempotency key.
-//!   The M1/M2 hash-chain plus the W1.4 JCS canonicalisation keeps
-//!   this tamper-detectable.
-//! * DLQ on action failure. If `fire()` returns `Err`, the engine
-//!   publishes a JSON failure record on `sys.automation.dlq` so
-//!   operators can watch that subject to catch failures without
-//!   scraping logs.
-//!
-//! Still deferred (no structural blocker — drop-in hooks):
-//!
-//! * Fancier action types (shell, http call, …).
-//! * Per-rule fine-grained bus subscriptions (M3's single
-//!   `device.>` subscription fans out in-process; cheap for
-//!   dozens of rules).
-//! * Proto→JSON decode of `iot.device.v1.EntityState` payloads so
-//!   existing z2m state messages are rule-visible. Hook in
-//!   `decode_payload`.
+//! At startup the engine first learns every device's last known value from
+//! the `DEVICE_STATE` stream, without waking any rule. Then it takes messages
+//! from `device.>` and `command.intent.>`, and looks once a second for timers
+//! that ran out and rule files that changed.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use async_trait::async_trait;
+use chrono::{DateTime, Local, Utc};
 use futures::StreamExt as _;
 use iot_audit::AuditLog;
 use iot_bus::Bus;
@@ -55,287 +19,204 @@ use iot_proto_core::iot::device::v1::EntityState;
 use prost::Message as _;
 use tracing::{debug, info, warn};
 
-use crate::conditions::Conditions;
-use crate::expr::LocalTime;
-use crate::rule::{Fire, RawAction, Rule};
-use crate::template::interpolate;
+use crate::core::{Actuator, Core};
+use crate::rule::{Rule, RuleDir};
+use crate::store::Store;
+use crate::time::Location;
 
-/// How long the idempotency cache remembers a `(rule, subject,
-/// payload_hash)` key. 5 s matches the zigbee2mqtt / typical sensor
-/// chat rate — two identical payloads landing within this window
-/// count as one firing.
-const IDEMPOTENCY_TTL: Duration = Duration::from_secs(5);
+/// Attempts at reading the last known values. The registry creates the
+/// stream and may still be starting.
+const RESTORE_ATTEMPTS: u32 = 5;
 
-/// NATS subject the engine publishes failure records to. Operators
-/// can `nats sub sys.automation.dlq` to catch every action that
-/// refused to emit without scraping logs.
-const DLQ_SUBJECT: &str = "sys.automation.dlq";
+/// Where the engine's rules come from.
+#[derive(Debug)]
+enum Source {
+    Fixed(Vec<Rule>),
+    Dir(RuleDir),
+}
 
-/// Runtime handle to an instantiated engine.
-#[derive(Debug, Clone)]
+/// A configured engine; [`Engine::run`] starts it.
+#[derive(Debug)]
 pub struct Engine {
-    rules: Arc<Vec<Rule>>,
+    source: Source,
     bus: Bus,
     audit: Option<Arc<AuditLog>>,
-    idempotency: Arc<Mutex<HashMap<String, Instant>>>,
-    conditions: Arc<Conditions>,
+    store: Option<Store>,
+    location: Option<Location>,
+    clock: fn() -> DateTime<Utc>,
+}
+
+#[async_trait]
+impl Actuator for Bus {
+    /// Fails while disconnected. The NATS client would queue the message, and
+    /// a light that switches minutes later is worse than an error.
+    async fn publish(&self, subject: &str, iot_type: &str, payload: Vec<u8>) -> Result<()> {
+        if self.raw().connection_state() != async_nats::connection::State::Connected {
+            anyhow::bail!("not connected to the message bus");
+        }
+        self.publish_proto(subject, iot_type, payload, None)
+            .await
+            .with_context(|| format!("publish {subject}"))
+    }
 }
 
 impl Engine {
-    /// Build from an already-compiled rule set + a live bus handle.
+    /// An engine with fixed rules that remembers nothing across a restart.
     #[must_use]
     pub fn new(rules: Vec<Rule>, bus: Bus) -> Self {
-        Self::with_audit(rules, bus, None)
-    }
-
-    /// Build with an optional audit log. In-process tests pass
-    /// `None`; real deployments wire the shared `iot-audit` handle
-    /// so every firing shows up in the hash chain.
-    #[must_use]
-    pub fn with_audit(rules: Vec<Rule>, bus: Bus, audit: Option<Arc<AuditLog>>) -> Self {
         Self {
-            rules: Arc::new(rules),
+            source: Source::Fixed(rules),
             bus,
-            audit,
-            idempotency: Arc::new(Mutex::new(HashMap::new())),
-            conditions: Arc::new(Conditions::new(LocalTime::now)),
+            audit: None,
+            store: None,
+            location: None,
+            clock: Utc::now,
         }
     }
 
-    /// Take the time of day from `clock` instead of the system.
+    /// Take rules from `dir`, and follow changes to it.
     #[must_use]
-    pub fn with_clock(mut self, clock: fn() -> LocalTime) -> Self {
-        self.conditions = Arc::new(Conditions::new(clock));
+    pub fn from_dir(dir: RuleDir, bus: Bus) -> Self {
+        Self {
+            source: Source::Dir(dir),
+            ..Self::new(Vec::new(), bus)
+        }
+    }
+
+    #[must_use]
+    pub fn with_audit(mut self, audit: Arc<AuditLog>) -> Self {
+        self.audit = Some(audit);
         self
     }
 
-    /// Subscribe to the union of all rule-trigger subject roots and
-    /// run forever.
-    ///
-    /// The engine subscribes to two root patterns covering everything
-    /// rules currently target:
-    ///
-    /// * `device.>` — every device-state / device-event publish (M3).
-    /// * `command.intent.>` — voice / UI intents emitted by
-    ///   [`iot_voice`]'s daemon and [`iot-voice send`] (M5b W3+).
-    ///   Rules that act on operator commands trigger here.
-    ///
-    /// Streams from both are merged via [`futures::stream::select`]
-    /// — order across the two roots is best-effort (NATS doesn't
-    /// guarantee global ordering anyway). Adding a third subject
-    /// family later (`audio.satellite.>` for the future ESP32
-    /// satellites, etc.) is one more `subscribe` + `select_with`.
-    ///
-    /// Fine-grained per-rule subscriptions stay a deferred
-    /// optimisation; for M3-scale rule counts, fanning two broad
-    /// subjects out in-process is still cheaper than a subscription
-    /// per trigger.
+    /// Keep timers, waiting runs and traces in `store`.
+    #[must_use]
+    pub fn with_store(mut self, store: Store) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    /// Where the house is, for `sun` in rules.
+    #[must_use]
+    pub fn with_location(mut self, location: Option<Location>) -> Self {
+        self.location = location;
+        self
+    }
+
+    /// Take the time from `clock` instead of the system.
+    #[must_use]
+    pub fn with_clock(mut self, clock: fn() -> DateTime<Utc>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Run until the bus subscription ends.
     ///
     /// # Errors
-    /// Bus subscribe failure. Per-message errors are logged and the
-    /// loop keeps running — one malformed payload or transient action
-    /// failure doesn't take down the engine.
+    /// The bus, the store or the rules directory can't be used at startup.
+    /// Later errors are logged, and the engine keeps running.
     pub async fn run(self) -> Result<()> {
-        let device_sub = self
-            .bus
-            .raw()
-            .subscribe("device.>".to_string())
+        let Self {
+            mut source,
+            bus,
+            audit,
+            store,
+            location,
+            clock,
+        } = self;
+        let store = match store {
+            Some(store) => store,
+            None => Store::in_memory().await.context("open in-memory store")?,
+        };
+        let mut core = Core::new(bus.clone(), Local, location, store, audit)
             .await
-            .context("subscribe device.>")?;
-        let intent_sub = self
-            .bus
-            .raw()
-            .subscribe("command.intent.>".to_string())
+            .context("read the automation database")?;
+
+        // Subscribe before reading the last known values, so that nothing in
+        // between is lost.
+        let subscribe = |subject: &'static str| {
+            let client = bus.raw().clone();
+            async move {
+                client
+                    .subscribe(subject)
+                    .await
+                    .with_context(|| format!("subscribe {subject}"))
+            }
+        };
+        let mut messages = futures::stream::select(
+            subscribe("device.>").await?,
+            subscribe("command.intent.>").await?,
+        );
+        for (subject, payload) in last_known(&bus).await {
+            core.restore(&subject, decode_payload(&payload), clock());
+        }
+        let rules = match &mut source {
+            Source::Fixed(rules) => std::mem::take(rules),
+            Source::Dir(dir) => dir.poll().context("read rules")?.unwrap_or_default(),
+        };
+        core.set_rules(rules, clock())
             .await
-            .context("subscribe command.intent.>")?;
-        let mut merged = futures::stream::select(device_sub, intent_sub);
+            .context("start rules")?;
+        info!("automation engine started");
 
-        info!(rules = self.rules.len(), "automation engine started");
-
-        while let Some(msg) = merged.next().await {
-            // Scope the handler under the inbound traceparent so the
-            // audit entry + any DLQ publish carries the upstream trace
-            // id. Missing / malformed → fresh root.
-            let ctx = iot_bus::extract_trace_context(&msg).map_or_else(
-                iot_observability::traceparent::TraceContext::new_root,
-                |p| p.child_of(),
-            );
-            let subject = msg.subject.to_string();
-            iot_observability::traceparent::with_context(ctx, async {
-                self.on_message(&subject, &msg.payload).await;
-            })
-            .await;
+        let mut second = tokio::time::interval(Duration::from_secs(1));
+        second.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                message = messages.next() => {
+                    let Some(msg) = message else { break };
+                    // Commands and the audit entry carry the trace id of the
+                    // message behind them.
+                    let ctx = iot_bus::extract_trace_context(&msg).map_or_else(
+                        iot_observability::traceparent::TraceContext::new_root,
+                        |p| p.child_of(),
+                    );
+                    let payload = decode_payload(&msg.payload);
+                    iot_observability::traceparent::with_context(
+                        ctx,
+                        core.on_message(&msg.subject, payload, clock()),
+                    )
+                    .await;
+                }
+                _ = second.tick() => {
+                    if let Source::Dir(dir) = &mut source {
+                        match dir.poll() {
+                            Ok(Some(rules)) => {
+                                if let Err(e) = core.set_rules(rules, clock()).await {
+                                    warn!(error = %e, "could not change rules");
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(e) => warn!(error = %e, "can't read the rules directory"),
+                        }
+                    }
+                    core.tick(clock()).await;
+                }
+            }
         }
         info!("engine subscription ended");
         Ok(())
     }
-
-    /// Process one inbound message. Public so the W2.3 `iotctl rule
-    /// test` command can exercise the same dispatch path without
-    /// going through the bus.
-    pub async fn on_message(&self, subject: &str, payload_bytes: &[u8]) {
-        let payload = decode_payload(payload_bytes);
-        self.conditions.observe(&self.rules, subject, &payload);
-
-        for rule in self.rules.iter() {
-            if !rule.triggers_on(subject) {
-                continue;
-            }
-            match self.conditions.is_due(rule, &payload).await {
-                Ok(true) => {
-                    // Short-circuit on idempotency: same rule, same
-                    // subject, same payload bytes within the TTL count
-                    // as one firing. A `becomes_true` rule has its own, stricter
-                    // check and may fire again on an identical payload.
-                    let key = idempotency_key(&rule.id, subject, payload_bytes);
-                    if rule.fire == Fire::EveryMessage && !self.claim_idempotency(&key) {
-                        debug!(rule = %rule.id, subject, "duplicate within idempotency window, skipping");
-                        continue;
-                    }
-                    debug!(rule = %rule.id, subject, "rule matched");
-                    match self.fire(rule, subject, &payload).await {
-                        Ok(()) => {
-                            self.conditions.mark_fired(rule);
-                            self.record_firing(rule, subject, &key).await;
-                        }
-                        Err(e) => {
-                            let reason = format!("{e:#}");
-                            warn!(rule = %rule.id, error = %reason, "action dispatch failed");
-                            self.dead_letter(rule, subject, &reason).await;
-                        }
-                    }
-                }
-                Ok(false) => {
-                    debug!(rule = %rule.id, subject, "not due, skipping");
-                }
-                Err(e) => {
-                    warn!(rule = %rule.id, error = %e, "expression evaluation failed");
-                }
-            }
-        }
-    }
-
-    /// Try to stake a claim on `key`. Returns `true` if the caller
-    /// should proceed to fire; `false` if another firing within the
-    /// TTL already beat us to it. Also prunes expired entries on the
-    /// way through.
-    fn claim_idempotency(&self, key: &str) -> bool {
-        #[allow(clippy::unwrap_used)] // Mutex is only poisoned on panic, which we'd surface.
-        let mut guard = self.idempotency.lock().unwrap();
-        let now = Instant::now();
-        // Prune first — keeps the map bounded in steady-state.
-        guard.retain(|_, t| now.duration_since(*t) < IDEMPOTENCY_TTL);
-        if guard.contains_key(key) {
-            return false;
-        }
-        guard.insert(key.to_owned(), now);
-        true
-    }
-
-    async fn record_firing(&self, rule: &Rule, trigger: &str, idempotency_key: &str) {
-        let Some(audit) = self.audit.clone() else {
-            return;
-        };
-        let payload = serde_json::json!({
-            "rule_id": rule.id,
-            "trigger_subject": trigger,
-            "action_count": rule.actions.len(),
-            // The idempotency key is SHA-256 hex; keep it grep-friendly
-            // by storing the truncated form alongside the rule id.
-            "idempotency": idempotency_key.get(..16).unwrap_or(idempotency_key),
-        });
-        if let Err(e) = audit.append("automation.rule_fired", payload).await {
-            warn!(rule = %rule.id, error = %e, "audit append failed");
-        }
-    }
-
-    async fn dead_letter(&self, rule: &Rule, trigger: &str, reason: &str) {
-        let record = serde_json::json!({
-            "rule_id": rule.id,
-            "trigger_subject": trigger,
-            "reason": reason,
-            "at_unix_ms": now_unix_ms(),
-        });
-        // Best-effort — if the bus is so broken we can't publish the
-        // DLQ, we've already logged at warn. Don't double-log.
-        match serde_json::to_vec(&record) {
-            Ok(bytes) => {
-                let _ = self
-                    .bus
-                    .publish_proto(DLQ_SUBJECT, "application/json", bytes, None)
-                    .await;
-            }
-            Err(e) => warn!(rule = %rule.id, error = %e, "serialise DLQ record failed"),
-        }
-    }
-
-    async fn fire(&self, rule: &Rule, subject: &str, payload: &serde_json::Value) -> Result<()> {
-        for action in &rule.actions {
-            match action {
-                RawAction::Publish {
-                    subject: out_subj,
-                    iot_type,
-                    payload: out_payload,
-                    payload_template,
-                } => {
-                    let rendered = payload_template
-                        .as_ref()
-                        .map(|t| t.render(subject, payload));
-                    let bytes = serde_json::to_vec(rendered.as_ref().unwrap_or(out_payload))
-                        .context("encode action payload")?;
-                    self.bus
-                        .publish_proto(out_subj, iot_type, bytes, None)
-                        .await
-                        .with_context(|| format!("publish action {out_subj}"))?;
-                    info!(
-                        rule = %rule.id,
-                        trigger = subject,
-                        action_subject = %out_subj,
-                        "action: publish"
-                    );
-                }
-                RawAction::Log { level, message } => {
-                    let rendered = interpolate(message, subject, payload);
-                    match level.as_str() {
-                        "trace" => tracing::trace!(rule = %rule.id, "{rendered}"),
-                        "debug" => tracing::debug!(rule = %rule.id, "{rendered}"),
-                        "warn" => warn!(rule = %rule.id, "{rendered}"),
-                        "error" => tracing::error!(rule = %rule.id, "{rendered}"),
-                        _ => info!(rule = %rule.id, "{rendered}"),
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
 }
 
-/// Stable idempotency key for a `(rule, subject, payload)` triple.
-/// SHA-256 of the concatenation; hex-encoded. The rule id + subject
-/// prefix the hash input so two rules with the same trigger + payload
-/// don't collide.
-fn idempotency_key(rule_id: &str, subject: &str, payload: &[u8]) -> String {
-    use sha2::{Digest as _, Sha256};
-    let mut h = Sha256::new();
-    h.update(rule_id.as_bytes());
-    h.update(b"|");
-    h.update(subject.as_bytes());
-    h.update(b"|");
-    h.update(payload);
-    let digest = h.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
-    for b in digest {
-        let _ = std::fmt::write(&mut out, format_args!("{b:02x}"));
+/// Last message on every device subject.
+async fn last_known(bus: &Bus) -> Vec<(String, Vec<u8>)> {
+    let mut attempt = 1;
+    loop {
+        match bus.last_state_wildcard("device.>").await {
+            Ok(states) => {
+                info!(values = states.len(), "learned the last known values");
+                return states;
+            }
+            Err(e) if attempt >= RESTORE_ATTEMPTS => {
+                warn!(error = %e, "last known values unavailable; rules wait for new ones");
+                return Vec::new();
+            }
+            Err(e) => debug!(error = %e, attempt, "last known values not available yet"),
+        }
+        attempt += 1;
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    out
-}
-
-fn now_unix_ms() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let dur = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    u64::try_from(dur.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Decode bus payload bytes into a form the expression evaluator can
@@ -354,7 +235,7 @@ fn now_unix_ms() -> u64 {
 /// If neither parser accepts the bytes, the payload surfaces as
 /// Null. Rules that care about shape are expected to know what
 /// subjects they target.
-fn decode_payload(bytes: &[u8]) -> serde_json::Value {
+pub(crate) fn decode_payload(bytes: &[u8]) -> serde_json::Value {
     if bytes.is_empty() {
         return serde_json::Value::Null;
     }
@@ -471,18 +352,8 @@ mod tests {
         assert_eq!(decode_payload(bytes), serde_json::Value::Null);
     }
 
-    // The full `Engine::on_message` path requires a live bus; it is
-    // covered by `iot-plugin-host/tests/rule_to_bulb.rs`.
-
-    // --------------------------------------------------- idempotency helpers
-
-    #[test]
-    fn idempotency_key_stable_across_identical_inputs() {
-        let a = idempotency_key("rule-x", "device.a.b.c.state", b"{}");
-        let b = idempotency_key("rule-x", "device.a.b.c.state", b"{}");
-        assert_eq!(a, b);
-        assert_eq!(a.len(), 64, "SHA-256 hex = 64 chars");
-    }
+    // What rules do with messages is tested in `core`, and the path over a
+    // live bus in `iot-plugin-host/tests/rule_to_bulb.rs`.
 
     // --------------------------------------------------- proto decode
 
@@ -553,20 +424,6 @@ mod tests {
         // JSON side.
         assert_eq!(decoded["value"]["r"].as_f64(), Some(255.0));
         assert_eq!(decoded["value"]["online"], true);
-    }
-
-    #[test]
-    fn idempotency_key_differs_per_field() {
-        let base = idempotency_key("rule-x", "device.a.b.c.state", b"{}");
-        // Rule id differs.
-        let r = idempotency_key("rule-y", "device.a.b.c.state", b"{}");
-        assert_ne!(base, r);
-        // Subject differs.
-        let s = idempotency_key("rule-x", "device.a.b.d.state", b"{}");
-        assert_ne!(base, s);
-        // Payload differs.
-        let p = idempotency_key("rule-x", "device.a.b.c.state", br#"{"x":1}"#);
-        assert_ne!(base, p);
     }
 
     // ---------------------------------------------- M5b W5: intent triggers

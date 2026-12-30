@@ -17,8 +17,11 @@ export function entityIcon(key: string, value?: unknown): IconName | null {
       return "humidity";
     case "wind_speed":
       return "airflow";
+    case "illuminance":
+      return "light-level";
     case "motion":
     case "occupancy":
+    case "presence":
       return "motion";
     case "contact": // zigbee2mqtt: true means the contact is closed
       return value === true ? "door-closed" : value === false ? "door-open" : "contact-sensor";

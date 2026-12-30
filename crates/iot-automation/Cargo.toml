@@ -47,11 +47,17 @@ serde_yaml.workspace = true
 # the previous grammar covered; full CEL surface (in/has/etc.) is now
 # available too.
 cel-interpreter.workspace = true
-# Engine idempotency cache keys: rule_id + subject + payload hash.
+async-nats.workspace = true
+async-trait.workspace = true
+# Timers, waiting runs and traces.
+sqlx.workspace = true
+# Tells whether a rule file changed.
 sha2.workspace = true
+hex = "0.4"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
 tempfile = "3.14"
+chrono-tz = "0.10"

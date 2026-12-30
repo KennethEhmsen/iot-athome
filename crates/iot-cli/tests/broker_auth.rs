@@ -154,6 +154,14 @@ async fn services_get_their_subjects_and_nothing_else() {
 
     // Voice intent to automation, automation command to plugin host.
     let automation = service(dir, &url, "automation").await;
+    assert_eq!(
+        automation
+            .last_state_wildcard("device.>")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     let voice = service(dir, &url, "iot-voice").await;
     let mut intents = subscribe(&automation, "command.intent.>").await;
     let mut commands = subscribe(&host, "cmd.>").await;

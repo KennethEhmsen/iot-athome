@@ -2,6 +2,14 @@
 
 config_version = 1
 
-# Directory containing *.rule.yaml declarative rule files.
-# The engine compiles them into a DAG at startup and watches for changes.
+# Directory of *.yaml rules. Changes take effect without a restart.
 rules_dir = "/etc/iotathome/rules"
+
+# Timers, waiting runs, traces and the audit log.
+automation_db = "/var/lib/iotathome/automation.db"
+automation_audit_path = "/var/lib/iotathome/automation.audit.jsonl"
+
+# Only needed for `sun` in rules. Defaults to the weather plugin's location.
+# [location]
+# latitude = 55.68
+# longitude = 12.57

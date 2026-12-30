@@ -7,7 +7,7 @@
 use iot_proto_core::iot::device::v1::Command;
 use prost::Message as _;
 use prost_types::value::Kind;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::translator::BRIGHTNESS_MAX;
 
@@ -68,6 +68,9 @@ fn prost_to_json(value: prost_types::Value) -> Value {
 /// `{"hue": 0-360, "saturation": 0-100}`, the same shapes the adapter
 /// reports. Brightness 0 is refused: zigbee2mqtt would turn the light off,
 /// which is `switch`'s job.
+///
+/// `apply` on `light` sets several of these at once: `{"on": bool,
+/// "brightness": …, "color": …, "transition": seconds}`, all optional.
 pub fn set_body(entity: &str, action: &str, value: &Value) -> Result<Value, String> {
     match (entity, action) {
         ("switch", "on" | "turn_on") => Ok(json!({"state": "ON"})),
@@ -89,8 +92,43 @@ pub fn set_body(entity: &str, action: &str, value: &Value) -> Result<Value, Stri
             };
             Ok(json!({"color": {"hue": hue, "saturation": saturation}}))
         }
+        ("light", "apply") => light_body(value),
         _ => Err(format!("`{action}` on `{entity}` is not supported")),
     }
+}
+
+fn light_body(value: &Value) -> Result<Value, String> {
+    let fields = value
+        .as_object()
+        .ok_or_else(|| format!("light needs an object, got {value}"))?;
+    let mut body = Map::new();
+    for (name, value) in fields {
+        let part = match name.as_str() {
+            "on" => {
+                let on = value
+                    .as_bool()
+                    .ok_or_else(|| format!("on must be true or false, got {value}"))?;
+                json!({"state": if on { "ON" } else { "OFF" }})
+            }
+            "brightness" | "color" => set_body(name, "set_value", value)?,
+            "transition" => {
+                let seconds = number(value, 0.0, 3600.0)
+                    .ok_or_else(|| format!("transition must be 0-3600 seconds, got {value}"))?;
+                json!({"transition": seconds})
+            }
+            _ => return Err(format!("light has no `{name}`")),
+        };
+        if let Value::Object(part) = part {
+            body.extend(part);
+        }
+    }
+    if !["state", "brightness", "color"]
+        .iter()
+        .any(|k| body.contains_key(*k))
+    {
+        return Err("light needs `on`, `brightness` or `color`".into());
+    }
+    Ok(body.into())
 }
 
 fn number(value: &Value, min: f64, max: f64) -> Option<f64> {
@@ -181,6 +219,28 @@ mod tests {
             ),
             json!({"color": {"hue": 120.0, "saturation": 80.0}})
         );
+    }
+
+    #[test]
+    fn a_light_is_set_in_one_message() {
+        let body = |value| set_body("light", "apply", &value);
+        assert_eq!(
+            body(json!({"on": true, "brightness": 50, "transition": 2,
+                        "color": {"hue": 30, "saturation": 60}})),
+            Ok(json!({"state": "ON", "brightness": 127, "transition": 2.0,
+                       "color": {"hue": 30.0, "saturation": 60.0}}))
+        );
+        assert_eq!(body(json!({"on": false})), Ok(json!({"state": "OFF"})));
+        for bad in [
+            json!(null),
+            json!({}),
+            json!({"transition": 2}),
+            json!({"on": "yes"}),
+            json!({"on": true, "brightness": 0}),
+            json!({"on": true, "effect": "blink"}),
+        ] {
+            assert!(body(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]
