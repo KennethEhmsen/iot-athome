@@ -24,7 +24,7 @@ describe("icons", () => {
     ["battery_ok", 1, "battery"],
     ["battery_ok", undefined, "battery"],
     ["pressure", 1013, null],
-    ["cloud_cover", 100, "cloud"],
+    ["cloud_cover", 100, null], // the kit's "cloud" is an upload symbol
     ["wind_speed", 6.2, "airflow"],
   ])("maps %s=%s to %s", (key, value, icon) => {
     expect(entityIcon(key, value)).toBe(icon);
@@ -35,7 +35,7 @@ describe("icons", () => {
     expect(deviceIcon(["battery", "motion"])).toBe("motion");
     expect(deviceIcon(["humidity", "temperature"])).toBe("temperature");
     expect(deviceIcon(["humidity"])).toBe("humidity");
-    expect(deviceIcon(["temperature", "cloud_cover"].sort())).toBe("cloud");
+    expect(deviceIcon(["cloud_cover", "temperature", "wind_speed"])).toBe("temperature");
     expect(deviceIcon(["battery"])).toBe("devices");
   });
 });
