@@ -27,6 +27,12 @@ static_resources:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: iot_gateway_ingress
                 codec_type: AUTO
+                # Envoy is the edge: tell Keycloak who really asked and over what.
+                use_remote_address: true
+                # So a path can't be written to slip past the routes below.
+                normalize_path: true
+                merge_slashes: true
+                path_with_escaped_slashes_action: REJECT_REQUEST
                 tracing:
                   provider:
                     name: envoy.tracers.opentelemetry
@@ -41,28 +47,51 @@ static_resources:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
                 route_config:
                   name: default
+                  request_headers_to_remove: ["x-forwarded-host", "x-forwarded-prefix"]
+                  # Without it Keycloak leaves the port out of its own address.
+                  request_headers_to_add:
+                    - header: { key: x-forwarded-port, value: "8443" }
+                      append_action: OVERWRITE_IF_EXISTS_OR_ADD
                   virtual_hosts:
                     - name: default
                       domains: ["*"]
                       routes:
                         - match: { prefix: "/api/" }
                           route: { cluster: iot_gateway }
-                        - match: { prefix: "/stream" }
+                        - match: { path: "/stream" }
+                          # The URL holds the login token: keep it out of the traces.
+                          tracing: &no_traces
+                            client_sampling: { numerator: 0 }
+                            random_sampling: { numerator: 0 }
+                            overall_sampling: { numerator: 0 }
                           route:
                             cluster: iot_gateway
                             upgrade_configs:
                               - upgrade_type: websocket
-                        - match: { prefix: "/realms/" }
+                        # Only the panel's realm. The master realm and the admin
+                        # console answer on this machine only.
+                        - match: { prefix: "/realms/iotathome/" }
+                          tracing: *no_traces
                           route: { cluster: keycloak }
-                        - match: { prefix: "/" }
-                          direct_response:
+                        - match: { prefix: "/resources/" }
+                          route: { cluster: keycloak }
+                        - match: { prefix: "/realms/" }
+                          direct_response: &not_found
                             status: 404
                             body: { inline_string: "Not found\n" }
+                        - match: { prefix: "/admin" }
+                          direct_response: *not_found
+                        - match: { prefix: "/" }
+                          # After login the URL holds a one-time code.
+                          tracing: *no_traces
+                          route: { cluster: panel }
 
   clusters:
     - name: iot_gateway
       connect_timeout: 1s
       type: LOGICAL_DNS
+      # The gateway listens on IPv4 only.
+      dns_lookup_family: V4_ONLY
       load_assignment:
         cluster_name: iot_gateway
         endpoints:
@@ -81,6 +110,17 @@ static_resources:
               - endpoint:
                   address:
                     socket_address: { address: keycloak, port_value: 8080 }
+
+    - name: panel
+      connect_timeout: 1s
+      type: LOGICAL_DNS
+      load_assignment:
+        cluster_name: panel
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: panel, port_value: 8080 }
 
     - name: tempo_otlp
       connect_timeout: 1s

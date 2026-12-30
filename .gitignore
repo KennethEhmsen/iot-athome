@@ -48,6 +48,7 @@ Thumbs.db
 /tools/devcerts/generated/
 /var/
 /run/
+/deploy/compose/.env
 *.pem
 *.key
 *.p12
