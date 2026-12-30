@@ -71,6 +71,8 @@ Grafana is at <http://localhost:3001> (admin/admin), Keycloak at <http://localho
 
 NATS creds last 90 days. `run-dev.sh` renews the services' at every start and the plugin host renews the plugins' while it runs.
 
+**On your phone:** [open the panel from the home network](docs/runbooks/phone-access.md) over HTTPS.
+
 **Next:** [connect a real Zigbee bulb](docs/runbooks/zigbee-sonoff.md) with a Sonoff ZBDongle-E.
 
 To run the CI checks locally, see [docs/LOCAL-CI.md](docs/LOCAL-CI.md).
@@ -98,6 +100,7 @@ Every load-bearing choice is an ADR in [docs/adr/](docs/adr/):
 | [0015](docs/adr/0015-voice-pipeline-architecture.md) | Voice pipeline architecture |
 | [0016](docs/adr/0016-nats-service-credentials.md) | NATS credentials for services and plugins |
 | [0017](docs/adr/0017-panel-login.md) | Login for the panel and gateway |
+| [0018](docs/adr/0018-panel-on-the-home-network.md) | The panel on the home network |
 
 ## Milestones
 

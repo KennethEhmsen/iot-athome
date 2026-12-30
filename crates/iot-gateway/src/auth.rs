@@ -3,7 +3,7 @@
 //! When the gateway runs with `allow_anonymous` there is no verifier and the
 //! middleware is a no-op. Otherwise every request routed
 //! through [`bearer_middleware`] must carry a valid RS256-signed JWT whose
-//! `iss` matches `issuer_url` and whose `aud` contains `audience`.
+//! `iss` matches `issuer_url` (or `public_issuer_url`) and whose `aud` contains `audience`.
 //!
 //! JWKS fetch: one HTTP GET at startup (and on cache expiry). Keys are
 //! indexed by `kid`. Failed lookups force a refresh before rejecting.
@@ -28,6 +28,11 @@ pub struct OidcConfig {
     /// Issuer URL (no trailing slash), e.g.
     /// `http://localhost:8080/realms/iotathome`.
     pub issuer_url: String,
+    /// The same realm as phones and tablets reach it, e.g.
+    /// `https://<host>:8443/realms/iotathome`. Keycloak puts the address the
+    /// browser used in `iss`. Keys are always fetched from `issuer_url`.
+    #[serde(default)]
+    pub public_issuer_url: Option<String>,
     /// Expected `aud` claim (OIDC client id of a protected client), e.g.
     /// `iot-gateway`.
     pub audience: String,
@@ -165,7 +170,10 @@ impl Verifier {
 
         let mut validation = Validation::new(Algorithm::RS256);
         validation.set_audience(std::slice::from_ref(&self.cfg.audience));
-        validation.set_issuer(std::slice::from_ref(&self.cfg.issuer_url));
+        let issuers: Vec<&String> = std::iter::once(&self.cfg.issuer_url)
+            .chain(&self.cfg.public_issuer_url)
+            .collect();
+        validation.set_issuer(&issuers);
         // Without this a token that has no `aud` or `iss` at all passes.
         validation.set_required_spec_claims(&["exp", "aud", "iss"]);
         validation.leeway = 30;
