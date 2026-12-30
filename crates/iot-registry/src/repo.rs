@@ -428,7 +428,7 @@ fn slug(name: &str) -> String {
             'æ' | 'ä' => slug.push_str("ae"),
             'ø' | 'ö' => slug.push_str("oe"),
             'å' => slug.push_str("aa"),
-            'ü' => slug.push_str("ue"),
+            'ü' => slug.push('u'),
             'é' | 'è' | 'ê' => slug.push('e'),
             _ if !slug.is_empty() && !slug.ends_with('-') => slug.push('-'),
             _ => {}

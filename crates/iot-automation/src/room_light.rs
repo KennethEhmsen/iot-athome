@@ -987,7 +987,7 @@ mod tests {
                 format!("{ok}levels: [{{from: '10:00', brightness: 0}}]"),
                 "1-100",
             ),
-            (format!("{ok}off_afer: 5m"), "off_afer"),
+            (format!("{ok}of_after: 5m"), "of_after"),
         ] {
             let got = check(&yaml);
             assert!(got.contains(message), "{got}");
