@@ -65,6 +65,23 @@ fn spawn_fake_bulb(port: u16) {
     let mut opts = MqttOptions::new("fake-bulb", "localhost", port);
     opts.set_keep_alive(Duration::from_secs(5));
     let (client, mut events) = AsyncClient::new(opts, 16);
+    let (asked, mut sets) = tokio::sync::mpsc::unbounded_channel();
+    // On its own: `poll` connects, and a `select!` with the report timer could
+    // drop it halfway. The broker may then see the old connection last and
+    // close the new one, as both are `fake-bulb`.
+    tokio::spawn(async move {
+        loop {
+            if let Event::Incoming(Packet::Publish(p)) =
+                events.poll().await.expect("fake bulb mqtt")
+            {
+                let set: serde_json::Map<_, _> =
+                    serde_json::from_slice(&p.payload).expect("set body is JSON");
+                if asked.send(set).is_err() {
+                    return;
+                }
+            }
+        }
+    });
     tokio::spawn(async move {
         let topic = format!("zigbee2mqtt/{BULB}");
         let mut state = serde_json::json!({"state": "OFF", "brightness": 254});
@@ -75,15 +92,15 @@ fn spawn_fake_bulb(port: u16) {
         let mut report = tokio::time::interval(Duration::from_millis(300));
         loop {
             tokio::select! {
-                event = events.poll() => {
-                    if let Event::Incoming(Packet::Publish(p)) = event.expect("fake bulb mqtt") {
-                        let set: serde_json::Map<_, _> =
-                            serde_json::from_slice(&p.payload).expect("set body is JSON");
-                        state.as_object_mut().unwrap().extend(set);
-                    }
+                set = sets.recv() => {
+                    let Some(set) = set else { return };
+                    state.as_object_mut().unwrap().extend(set);
                 }
                 _ = report.tick() => {
-                    client.try_publish(&topic, QoS::AtLeastOnce, false, state.to_string()).unwrap();
+                    let report = state.to_string();
+                    if client.publish(&topic, QoS::AtLeastOnce, false, report).await.is_err() {
+                        return;
+                    }
                 }
             }
         }
