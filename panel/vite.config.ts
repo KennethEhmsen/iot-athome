@@ -39,6 +39,8 @@ export default defineConfig({
       workbox: {
         // Panels are offline-first (design §6.7). Cache shell + known API GETs.
         navigateFallback: "/index.html",
+        // Behind Envoy these share the panel's address but are not the panel.
+        navigateFallbackDenylist: [/^\/realms\//, /^\/resources\//, /^\/api\//, /^\/stream/],
         runtimeCaching: [
           {
             urlPattern: /\/api\/v1\/devices/,

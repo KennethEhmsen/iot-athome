@@ -11,6 +11,7 @@ A snapshot, not a source of truth: the code, the ADRs and the milestone plans wi
 | Dev stack | NATS, Mosquitto and Envoy start and are tested. NATS did not start between M5a and December 2026 ([ADR-0016](adr/0016-nats-service-credentials.md)). |
 | Bus security | mTLS plus a 90-day JWT per service and per plugin, each limited to its own subjects. Creds are renewed automatically. |
 | Login | The panel and the gateway's API require a sign-in through Keycloak ([ADR-0017](adr/0017-panel-login.md)). Everyone who can sign in can do everything. |
+| Phones and tablets | HTTPS on the home network, off until `tools/lan.sh` turns it on ([guide](runbooks/phone-access.md)). Tested with an emulated phone browser, not yet with a real phone. |
 | Device state | A plugin publishes state, the registry registers the device, and the gateway streams it to the panel. The last known state survives a panel reload. |
 | Device control | On, off and toggle for Zigbee, from a rule, `iot-voice send` or the panel's switch (on/off) to `zigbee2mqtt/<name>/set`. Brightness and colour from a rule or the panel's sliders. **Tested with a simulated bulb, not yet with a real one.** |
 | Rules | YAML with CEL conditions, triggered by device state, durations ("no motion for 5 minutes"), clock times, the sun or voice intents. Timers survive a restart, edits take effect at once, and `iotctl rule trace` tells why a rule did or did not run. **Tested with simulated devices, not yet with real ones.** |

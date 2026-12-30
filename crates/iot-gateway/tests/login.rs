@@ -40,6 +40,7 @@ const TEST_KEY_PKCS8: &str = "\
     RaW7CSeJe42AnguWIO6s9u7KzUkx5g==";
 
 const AUDIENCE: &str = "iot-gateway";
+const PUBLIC_ISSUER: &str = "https://home.example:8443/realms/iotathome";
 
 struct Setup {
     key: RsaKeyPair,
@@ -79,6 +80,7 @@ async fn setup() -> Setup {
         bus: None,
         verifier: Some(Verifier::new(OidcConfig {
             issuer_url: issuer.clone(),
+            public_issuer_url: Some(PUBLIC_ISSUER.into()),
             audience: AUDIENCE.into(),
             jwks_cache_secs: 300,
         })),
@@ -146,6 +148,16 @@ const REFUSED: (StatusCode, StatusCode) = (StatusCode::UNAUTHORIZED, StatusCode:
 async fn a_valid_token_gets_in() {
     let s = setup().await;
     let (rest, stream) = s.try_token(Some(&s.token(&s.claims()))).await;
+    assert_ne!(rest, StatusCode::UNAUTHORIZED);
+    assert_eq!(stream, StatusCode::SWITCHING_PROTOCOLS);
+}
+
+#[tokio::test]
+async fn a_token_issued_under_the_public_address_gets_in() {
+    let s = setup().await;
+    let mut claims = s.claims();
+    claims["iss"] = json!(PUBLIC_ISSUER);
+    let (rest, stream) = s.try_token(Some(&s.token(&claims))).await;
     assert_ne!(rest, StatusCode::UNAUTHORIZED);
     assert_eq!(stream, StatusCode::SWITCHING_PROTOCOLS);
 }

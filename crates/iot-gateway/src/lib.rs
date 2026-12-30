@@ -253,6 +253,7 @@ mod tests {
         let both = Config {
             oidc: Some(OidcConfig {
                 issuer_url: "http://idp".into(),
+                public_issuer_url: None,
                 audience: "iot-gateway".into(),
                 jwks_cache_secs: 300,
             }),

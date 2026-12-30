@@ -51,6 +51,11 @@ sleep 1
 if [[ "${IOT_ALLOW_ANONYMOUS:-}" != "true" ]]; then
   export IOT_OIDC__ISSUER_URL="http://localhost:${IOT_KEYCLOAK_PORT:-8080}/realms/iotathome"
   export IOT_OIDC__AUDIENCE="iot-gateway"
+  # Written by tools/lan.sh: the address phones and tablets sign in at.
+  lan_host="$(sed -n 's/^IOT_PANEL_HOST=//p' deploy/compose/.env 2>/dev/null || true)"
+  if [[ -n "$lan_host" ]]; then
+    export IOT_OIDC__PUBLIC_ISSUER_URL="https://$lan_host:8443/realms/iotathome"
+  fi
 fi
 start iot-gateway         "./target/release/iot-gateway$EXE"         gateway
 
@@ -72,4 +77,5 @@ echo "logs: var/iot-registry.log, var/iot-gateway.log, var/iot-plugin-host.log, 
 echo "gateway http: http://127.0.0.1:8081/healthz"
 [[ "${IOT_ALLOW_ANONYMOUS:-}" == "true" ]] ||
   echo "panel login: user 'user', password IOT_DEV_PASSWORD in $CERTS/keycloak/keycloak.env"
+[[ -z "${IOT_OIDC__PUBLIC_ISSUER_URL:-}" ]] || echo "phones and tablets: https://$lan_host:8443"
 echo "stop:  bash tools/stop-dev.sh"

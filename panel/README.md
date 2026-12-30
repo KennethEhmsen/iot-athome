@@ -33,7 +33,7 @@ Nothing but the sign-in page shows until you sign in ([ADR-0017](../docs/adr/001
 
 | Variable | Value |
 |---|---|
-| `VITE_OIDC_AUTHORITY` | The issuer's URL. `.env.development` sets the dev Keycloak for `pnpm dev`; `pnpm build` needs it from you. |
+| `VITE_OIDC_AUTHORITY` | The issuer's URL. `.env.development` sets the dev Keycloak for `pnpm dev`; `.env.production` sets a path on the panel's own address for `pnpm build`, because Envoy serves both. |
 | `VITE_OIDC_CLIENT_ID` | Default `iot-panel` |
 
 To work without a login, set `VITE_OIDC_AUTHORITY` to an empty value and start the gateway with `IOT_ALLOW_ANONYMOUS=true`.

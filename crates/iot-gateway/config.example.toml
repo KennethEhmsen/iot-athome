@@ -14,5 +14,7 @@ allow_anonymous = false
 # meant for `audience`. See ADR-0017.
 [oidc]
 issuer_url = "http://localhost:8080/realms/iotathome"
+# The same realm under the address phones use, when tools/lan.sh is set up.
+# public_issuer_url = "https://<host>:8443/realms/iotathome"
 audience = "iot-gateway"
 jwks_cache_secs = 300

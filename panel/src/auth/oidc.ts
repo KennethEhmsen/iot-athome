@@ -3,6 +3,7 @@ import { UserManager, WebStorageStateStore, type User } from "oidc-client-ts";
 /**
  * OIDC configuration. Driven by Vite env:
  *   VITE_OIDC_AUTHORITY   e.g. http://localhost:8080/realms/iotathome
+ *                         or a path on the panel's own address
  *   VITE_OIDC_CLIENT_ID   e.g. iot-panel
  *
  * When `VITE_OIDC_AUTHORITY` is absent the panel has no login, which works
@@ -16,7 +17,7 @@ export const OIDC_ENABLED = !!AUTHORITY;
 
 export const userManager: UserManager | null = AUTHORITY
   ? new UserManager({
-      authority: AUTHORITY,
+      authority: new URL(AUTHORITY, location.origin).href,
       client_id: CLIENT_ID,
       redirect_uri: `${location.origin}/callback`,
       post_logout_redirect_uri: location.origin,
