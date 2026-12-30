@@ -74,7 +74,7 @@ What this model intentionally doesn't cover:
    ║      │       • sdr433-adapter                         ║
    ║      │       • matter-bridge (scaffold)               ║
    ║      │       • demo-echo                              ║
-   ║      │       • weather-poller (scaffold)              ║
+   ║      │       • weather-poller ──HTTPS──► Open-Meteo   ║
    ║      │              │                                 ║
    ║      └──────MQTT────┘                                 ║
    ║                                                       ║

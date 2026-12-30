@@ -962,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "weather-poller"
-version = "0.0.0-scaffold"
+version = "0.1.0"
 dependencies = [
  "iot-plugin-sdk-rust",
  "iot-proto-core",

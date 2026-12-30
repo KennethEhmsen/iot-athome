@@ -17,6 +17,7 @@ pub mod plugin_creds;
 pub mod runtime;
 pub mod supervisor;
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -54,6 +55,36 @@ pub struct Config {
     /// (the capability check still enforces). See ADR-0013.
     #[serde(default)]
     pub mqtt: Option<crate::mqtt::MqttBrokerConfig>,
+    /// Settings per plugin id, e.g. where the weather plugin should look.
+    /// They live here rather than in the manifest so a reinstall or an
+    /// update of the plugin leaves them alone.
+    #[serde(default)]
+    pub plugin_config: PluginConfig,
+}
+
+/// Plugin id → setting → value. A plugin only ever sees its own settings.
+pub type PluginConfig = HashMap<String, BTreeMap<String, SettingValue>>;
+
+/// One setting. TOML and `IOT_*` variables give numbers and booleans their
+/// own types; plugins receive all of them as text.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum SettingValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+}
+
+impl std::fmt::Display for SettingValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bool(v) => v.fmt(f),
+            Self::Int(v) => v.fmt(f),
+            Self::Float(v) => v.fmt(f),
+            Self::Text(v) => v.fmt(f),
+        }
+    }
 }
 
 fn default_plugin_dir() -> String {
@@ -93,6 +124,8 @@ pub struct HostBindings {
     /// loaders pass `None` and `net::Host::http` then surfaces
     /// `net.not_configured` to plugins.
     pub net_client: Option<Arc<reqwest::Client>>,
+    /// See [`Config::plugin_config`].
+    pub plugin_config: Arc<PluginConfig>,
 }
 
 /// Build the shared `reqwest::Client` the host's `net.http`
@@ -210,6 +243,17 @@ pub async fn load_plugin(
     )
     .context("link net host")?;
 
+    // Settings travel as environment variables, which needs no ABI change.
+    // `PLUGIN_` keeps them apart from anything WASI or a runtime reads.
+    let mut wasi = wasmtime_wasi::WasiCtxBuilder::new();
+    wasi.inherit_stderr();
+    for (key, value) in bindings.plugin_config.get(plugin_id).into_iter().flatten() {
+        wasi.env(
+            format!("PLUGIN_{}", key.to_ascii_uppercase()),
+            value.to_string(),
+        );
+    }
+
     let state = PluginState {
         id: plugin_id.to_owned(),
         capabilities,
@@ -222,9 +266,7 @@ pub async fn load_plugin(
         // mpsc channel is created — we can't know it here because
         // load_plugin is the synchronous side of construction.
         self_tx: None,
-        wasi: wasmtime_wasi::WasiCtxBuilder::new()
-            .inherit_stderr()
-            .build(),
+        wasi: wasi.build(),
         table: wasmtime::component::ResourceTable::default(),
     };
     let mut store = Store::new(engine, state);
@@ -317,6 +359,8 @@ pub async fn run(cfg: Config) -> Result<()> {
         bus,
         plugin_bus: cfg.bus,
         mqtt,
+        net_client: Some(build_net_client()?),
+        plugin_config: Arc::new(cfg.plugin_config),
         ..HostBindings::default()
     };
     let mut supervisor_tasks = Vec::with_capacity(found.len());
@@ -341,4 +385,30 @@ pub async fn run(cfg: Config) -> Result<()> {
         task.abort();
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// The form `plugins/weather-poller/README.md` tells people to use: a
+    /// dash in the plugin id can't be part of a shell variable's name.
+    #[test]
+    fn plugin_config_can_be_one_environment_variable() {
+        std::env::set_var(
+            "PCFG_TEST_PLUGIN_CONFIG",
+            "{weather-poller={latitude=55.68,longitude=12,name=\"home\"}}",
+        );
+        let cfg: Config = iot_config::load(&iot_config::Paths {
+            env_prefix: "PCFG_TEST_".into(),
+            ..iot_config::Paths::default()
+        })
+        .unwrap();
+        let weather = &cfg.plugin_config["weather-poller"];
+        let text = |k: &str| weather[k].to_string();
+        assert_eq!(text("latitude"), "55.68");
+        assert_eq!(text("longitude"), "12");
+        assert_eq!(text("name"), "home");
+    }
 }

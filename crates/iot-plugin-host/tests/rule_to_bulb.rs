@@ -13,9 +13,11 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use std::path::{Path, PathBuf};
+mod common;
+
 use std::time::Duration;
 
+use common::{container_runtime, install_plugin, repo_root, start_nats, write_certs};
 use futures::StreamExt as _;
 use iot_automation::engine::Engine;
 use iot_automation::rule;
@@ -37,58 +39,6 @@ const WAIT: Duration = Duration::from_secs(20);
 /// are not.
 const BULB: &str = "Kitchen-Bulb";
 
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-/// CA plus one leaf cert that both the server and the clients present.
-fn write_certs(dir: &Path) {
-    let ca_key = rcgen::KeyPair::generate().unwrap();
-    let mut ca_params = rcgen::CertificateParams::new(Vec::new()).unwrap();
-    ca_params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, "rule-to-bulb test CA");
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let ca = ca_params.self_signed(&ca_key).unwrap();
-
-    let key = rcgen::KeyPair::generate().unwrap();
-    let leaf = rcgen::CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()])
-        .unwrap()
-        .signed_by(&key, &ca, &ca_key)
-        .unwrap();
-    std::fs::write(dir.join("ca.crt"), ca.pem()).unwrap();
-    std::fs::write(dir.join("leaf.crt"), leaf.pem()).unwrap();
-    std::fs::write(dir.join("leaf.key"), key.serialize_pem()).unwrap();
-}
-
-async fn start_nats(certs: &Path) -> (ContainerAsync<GenericImage>, iot_bus::Config) {
-    let conf = r#"port: 4222
-tls { cert_file: "/c/leaf.crt", key_file: "/c/leaf.key", ca_file: "/c/ca.crt", verify: true }
-"#;
-    let mut image = GenericImage::new("nats", "2.10-alpine")
-        .with_exposed_port(ContainerPort::Tcp(4222))
-        .with_wait_for(WaitFor::message_on_stderr("Server is ready"))
-        .with_cmd(["-c", "/c/nats.conf"])
-        .with_copy_to("/c/nats.conf", conf.as_bytes().to_vec());
-    for file in ["ca.crt", "leaf.crt", "leaf.key"] {
-        image = image.with_copy_to(
-            format!("/c/{file}"),
-            std::fs::read(certs.join(file)).unwrap(),
-        );
-    }
-    let nats = image.start().await.expect("start nats");
-    let port = nats.get_host_port_ipv4(4222).await.unwrap();
-    let cfg = iot_bus::Config {
-        url: format!("tls://localhost:{port}"),
-        ca_path: certs.join("ca.crt"),
-        client_cert_path: certs.join("leaf.crt"),
-        client_key_path: certs.join("leaf.key"),
-        publisher: "rule-to-bulb".into(),
-        creds_path: None,
-    };
-    (nats, cfg)
-}
-
 async fn start_mosquitto() -> (ContainerAsync<GenericImage>, u16) {
     let mosquitto = GenericImage::new("eclipse-mosquitto", "2.0.18")
         .with_exposed_port(ContainerPort::Tcp(1883))
@@ -103,23 +53,6 @@ async fn start_mosquitto() -> (ContainerAsync<GenericImage>, u16) {
         .expect("start mosquitto");
     let port = mosquitto.get_host_port_ipv4(1883).await.unwrap();
     (mosquitto, port)
-}
-
-/// Build the adapter and lay it out as `iotctl plugin install` would.
-fn install_adapter(dest: &Path) {
-    let src = repo_root().join("plugins/zigbee2mqtt-adapter");
-    let status = std::process::Command::new("cargo")
-        .args(["build", "--release"])
-        .current_dir(&src)
-        .status()
-        .expect("run cargo");
-    assert!(status.success(), "building the zigbee2mqtt adapter failed");
-    std::fs::copy(src.join("manifest.yaml"), dest.join("manifest.yaml")).unwrap();
-    std::fs::copy(
-        src.join("target/wasm32-wasip2/release/zigbee2mqtt_adapter.wasm"),
-        dest.join("plugin.wasm"),
-    )
-    .unwrap();
 }
 
 /// zigbee2mqtt with one bulb: reports OFF until told otherwise, then
@@ -169,13 +102,12 @@ async fn wait_for_switch(states: &mut async_nats::Subscriber, on: bool) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn intent_turns_the_bulb_on_through_the_example_rule() {
-    if std::env::var_os("DOCKER_HOST").is_none() && !Path::new("/var/run/docker.sock").exists() {
-        eprintln!("no container runtime — skipping");
+    if !container_runtime() {
         return;
     }
 
     let plugin_dir = tempfile::tempdir().unwrap();
-    install_adapter(plugin_dir.path());
+    install_plugin("zigbee2mqtt-adapter", plugin_dir.path());
     let certs = tempfile::tempdir().unwrap();
     write_certs(certs.path());
     let ((_nats, bus_cfg), (_mosquitto, mqtt_port)) =

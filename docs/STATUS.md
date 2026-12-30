@@ -13,7 +13,7 @@ A snapshot, not a source of truth: the code, the ADRs and the milestone plans wi
 | Device state | A plugin publishes state, the registry registers the device, and the gateway streams it to the panel. The last known state survives a panel reload. |
 | Device control | On, off and toggle for Zigbee, from a rule, `iot-voice send` or the panel's switch (on/off) to `zigbee2mqtt/<name>/set`. **Tested with a simulated bulb, not yet with a real one.** |
 | Rules | YAML with CEL conditions, triggered by device state or voice intents. Read once at startup. |
-| Plugins | WASM components with per-manifest limits on bus, MQTT, HTTP and CPU. Restarted on crash, parked after repeated crashes. |
+| Plugins | WASM components with per-manifest limits on bus, MQTT, HTTP and CPU. The host can wake a plugin on a timer and hand it settings. Restarted on crash, parked after repeated crashes. |
 | Voice | Text intents work. Microphone, Whisper and wake phrase are behind build features. |
 | History | Optional TimescaleDB backend with a chart in the panel. |
 
@@ -23,7 +23,7 @@ A snapshot, not a source of truth: the code, the ADRs and the milestone plans wi
 |---|---|
 | `zigbee2mqtt-adapter` | Reads and controls (on/off/toggle) |
 | `sdr433-adapter` | Reads (433 MHz sensors through rtl_433) |
-| `weather-poller` | Can't fetch anything yet, see gaps |
+| `weather-poller` | Publishes current weather from Open-Meteo every 10 minutes ([setup](../plugins/weather-poller/README.md)) |
 | `matter-bridge` | Scaffold: logs messages, translates nothing ([plan](MATTER-PLAN.md)) |
 | `power-meter-3ph` | Manifest only |
 | `demo-echo` | Example |
@@ -32,7 +32,6 @@ A snapshot, not a source of truth: the code, the ADRs and the milestone plans wi
 
 - Commands from the panel are in the gateway's log, but not in the audit log.
 - No dimming, colour or scenes.
-- The plugin host never creates the HTTP client that `net.http` needs, so `weather-poller` gets an error on every call.
 - `iot-automation` reads its rules only at startup.
 - A Zigbee device with capital letters in its name can be controlled only after it has reported once.
 - Mosquitto's ACL in the dev stack still lets every client use every topic. `iotctl mosquitto regen-acl` can generate a strict one.
