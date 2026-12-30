@@ -31,7 +31,7 @@ Set-Location $repo
 # --- what is started ---
 
 # Compose services the panel needs. Services behind a compose profile that
-# deploy/compose/.env turns on are added to them.
+# deploy/compose/.env turns on (tools/lan.sh does) are added to them.
 $composeServices = @("nats", "mosquitto", "keycloak")
 # Address the browser opens.
 $panelUrl = "http://127.0.0.1:5173"
@@ -71,6 +71,8 @@ function Get-ComposeServices {
     if ($LASTEXITCODE -ne 0) { throw "docker compose cannot read $composeFile or deploy\compose\.env" }
     $extra = ($json | ConvertFrom-Json).services.PSObject.Properties |
         Where-Object { $_.Value.PSObject.Properties["profiles"] } | ForEach-Object Name
+    # The panel for phones is behind Envoy, which has no profile itself.
+    if ($extra -contains "panel") { $extra = @($extra) + "envoy" }
     @($composeServices) + @($extra) | Where-Object { $_ } | Select-Object -Unique
 }
 
