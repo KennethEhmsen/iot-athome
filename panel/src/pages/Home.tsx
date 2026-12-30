@@ -11,11 +11,13 @@ import type { IconName } from "../icons/names";
 import { lampsIn, type Lamp } from "../lamps";
 import { errorText, useLiveDevices } from "../live";
 import { MODES } from "../modes";
+import { useAdmin } from "../useAdmin";
 import { useHouse } from "../useHouse";
 
 export default function Home() {
   const { devices, valuesOf, status } = useLiveDevices();
   const { house, error, refresh, act } = useHouse();
+  const admin = useAdmin();
   const [rooms, setRooms] = useState<Room[] | null>(null);
   const [roomsError, setRoomsError] = useState<string | null>(null);
 
@@ -55,7 +57,7 @@ export default function Home() {
         <p className="text-white/60">
           No rooms yet.{" "}
           <Link to="/rooms" className="underline">
-            Add the first one
+            {admin ? "Add the first one" : "Rooms"}
           </Link>
         </p>
       )}
@@ -75,7 +77,9 @@ export default function Home() {
           />
         ))}
       </ul>
-      {house && <SceneSettings scenes={ofHouse} lamps={lamps} onChange={() => void refresh()} />}
+      {admin && house && (
+        <SceneSettings scenes={ofHouse} lamps={lamps} onChange={() => void refresh()} />
+      )}
     </section>
   );
 }

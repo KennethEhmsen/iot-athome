@@ -4,7 +4,7 @@
 //! [`Actuator`] sends what rules publish. Everything happens in one task, one
 //! event at a time, so a rule never sees half a change.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
@@ -1172,6 +1172,161 @@ where
         }
     }
 
+    // ------------------------------------------- for whoever edits rules
+
+    /// What `rule` would do if it were woken now. Sends nothing.
+    pub async fn try_rule(&self, rule: &Rule, now: DateTime<Utc>) -> Value {
+        // As if its first trigger with a message had just sent the last one
+        // again.
+        let payload = rule
+            .triggers
+            .iter()
+            .filter_map(|t| match t {
+                Trigger::Subject(subject) => Some(subject),
+                _ => rule.inputs.get(t.input()?),
+            })
+            .find_map(|subject| self.seen.get(subject))
+            .map_or(Value::Null, |seen| seen.payload.clone());
+        let trigger = rule.triggers.first().map(ToString::to_string);
+        let trigger = trigger.unwrap_or_default();
+        let vars = self.vars(rule, &payload, now);
+        let detail = detail(&vars);
+        let verdict = self
+            .check(&rule.when, vars, "the condition is false")
+            .await
+            .map_err(|reason| reason.text);
+
+        let mut steps = Vec::new();
+        for action in &rule.actions {
+            steps.push(match action {
+                RawAction::Light(light) => json!({
+                    "do": "light",
+                    "target": commanded(&light.subject),
+                    "value": light.payload["value"],
+                }),
+                RawAction::Scene(id) => json!({ "do": "scene", "scene": id }),
+                RawAction::House(mode) => json!({ "do": "house", "mode": mode }),
+                RawAction::Wait(span) => json!({ "do": "wait", "span": span }),
+                RawAction::Require(check) => {
+                    let vars = self.vars(rule, &payload, now);
+                    let holds = self.check(&check.expr, vars, "it is false").await;
+                    json!({
+                        "do": "require",
+                        "condition": check.source,
+                        "stops_now": holds.err().map(|reason| reason.text),
+                    })
+                }
+                RawAction::Log { message, .. } => json!({
+                    "do": "log",
+                    "message": interpolate(message, &trigger, &payload),
+                }),
+                RawAction::Publish {
+                    subject,
+                    payload: fixed,
+                    payload_template,
+                    ..
+                } => json!({
+                    "do": "publish",
+                    "subject": subject,
+                    "payload": payload_template
+                        .as_ref()
+                        .map_or_else(|| fixed.clone(), |t| t.render(&trigger, &payload)),
+                }),
+            });
+        }
+        json!({
+            "would_run": verdict.is_ok(),
+            "reason": verdict.err(),
+            "detail": detail,
+            "steps": steps,
+        })
+    }
+
+    /// Things that probably keep `rule` from working.
+    pub fn problems(&self, rule: &Rule) -> Vec<String> {
+        let mut problems = Vec::new();
+        let silent = |device: &str| {
+            let prefix = format!("device.{}.", device.replace('/', "."));
+            !self.seen.keys().any(|subject| subject.starts_with(&prefix))
+        };
+        let watched = rule.inputs.values().filter_map(|s| {
+            let mut parts = s.split('.').skip(1);
+            Some(format!("{}/{}", parts.next()?, parts.next()?))
+        });
+        let devices: BTreeSet<_> = watched.chain(commanded_by(rule)).collect();
+        for device in devices {
+            if silent(&device) {
+                problems.push(format!(
+                    "{device} has not reported anything. Does it still have that name?"
+                ));
+            }
+        }
+        let mut scenes: BTreeSet<&str> = BTreeSet::new();
+        for trigger in &rule.triggers {
+            match trigger {
+                Trigger::Scene(id) => {
+                    scenes.insert(id);
+                }
+                Trigger::Sun { .. } if self.location.is_none() => problems
+                    .push("The engine does not know where the house is, so not the sun".into()),
+                _ => {}
+            }
+        }
+        scenes.extend(rule.actions.iter().filter_map(|a| match a {
+            RawAction::Scene(id) => Some(id.as_str()),
+            _ => None,
+        }));
+        for id in scenes {
+            if !self.scenes.iter().any(|s| s.id == id) {
+                problems.push(format!("There is no scene `{id}`"));
+            }
+        }
+        problems
+    }
+
+    /// Who else controls the lamps that `rule` does.
+    pub fn overlaps(&self, rule: &Rule) -> Vec<String> {
+        let mine = commanded_by(rule);
+        let mut overlaps = Vec::new();
+        for lamp in &mine {
+            for other in &self.rules {
+                if other.id != rule.id && commanded_by(other).contains(lamp) {
+                    let name = if other.name.is_empty() {
+                        &other.id
+                    } else {
+                        &other.name
+                    };
+                    overlaps.push(format!("The rule \u{201c}{name}\u{201d} also sets {lamp}"));
+                }
+            }
+            for room in &self.rooms {
+                if room.config.enabled && room.config.lights.contains(lamp) {
+                    overlaps.push(format!(
+                        "Automatic light in {} also sets {lamp}",
+                        room.config.room
+                    ));
+                }
+            }
+        }
+        overlaps
+    }
+
+    /// The rule's traces, newest first.
+    ///
+    /// # Errors
+    /// The store can't be read.
+    pub async fn traces_of(&self, rule_id: &str, limit: i64) -> Result<Vec<Trace>> {
+        Ok(self.store.traces(rule_id, limit).await?)
+    }
+
+    /// Each rule's last run.
+    ///
+    /// # Errors
+    /// The store can't be read.
+    pub async fn last_runs(&self) -> Result<HashMap<String, Trace>> {
+        Ok(self.store.last_runs().await?)
+    }
+
     // ------------------------------------------------------ conditions
 
     fn local(&self, t: DateTime<Utc>) -> DateTime<chrono::FixedOffset> {
@@ -1339,6 +1494,27 @@ where
             )
             .await;
     }
+}
+
+/// `cmd.<plugin>.<device>.…` → `<plugin>/<device>`
+fn commanded(subject: &str) -> Option<String> {
+    let mut parts = subject.strip_prefix("cmd.")?.split('.');
+    let (plugin, device) = (parts.next()?, parts.next()?);
+    // Not `cmd.system.cancel`.
+    parts.next()?;
+    Some(format!("{plugin}/{device}"))
+}
+
+/// The devices that a rule sends commands to.
+fn commanded_by(rule: &Rule) -> BTreeSet<String> {
+    rule.actions
+        .iter()
+        .filter_map(|action| match action {
+            RawAction::Light(light) => commanded(&light.subject),
+            RawAction::Publish { subject, .. } => commanded(subject),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Why a condition didn't hold.
@@ -2020,6 +2196,73 @@ mod tests {
         house.core.set_house(HouseMode::Away, "test", now).await;
         house.restart_after(1).await;
         assert_eq!(house.core.house(), HouseMode::Away);
+    }
+
+    #[tokio::test]
+    async fn trying_a_rule_tells_what_it_would_do_and_does_nothing() {
+        let mut house = House::with_scenes(&[]).await;
+        let rule = Rule::from_yaml(
+            "id: a\ninputs: { lamp: device.zigbee2mqtt.lamp.switch.state }\n\
+             triggers: [{ state: lamp, to: true, for: 2h }]\n\
+             when: lamp.value && house.mode == 'night'\n\
+             actions:\n  - !light { target: zigbee2mqtt/lamp, on: false }\n  - !wait 1m\n  \
+             - !require lamp.value == false\n  - !scene film",
+        )
+        .unwrap();
+        let no = house.core.try_rule(&rule, house.now).await;
+        assert_eq!(no["reason"], "the condition is false");
+        let now = house.now;
+        house.core.set_house(HouseMode::Night, "test", now).await;
+        let yes = house.core.try_rule(&rule, now).await;
+        assert_eq!(yes["would_run"], true);
+        assert_eq!(yes["detail"]["inputs"]["lamp"], true);
+        assert_eq!(
+            yes["steps"],
+            json!([
+                { "do": "light", "target": "zigbee2mqtt/lamp", "value": { "on": false } },
+                { "do": "wait", "span": "1m" },
+                { "do": "require", "condition": "lamp.value == false", "stops_now": "it is false" },
+                { "do": "scene", "scene": "film" },
+            ])
+        );
+        assert!(house.sent().is_empty());
+        assert!(house.core.traces_of("a", 9).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_rule_that_cannot_work_or_has_company_says_so() {
+        let mut house = House::with_scenes(&[]).await;
+        house
+            .report("device.zigbee2mqtt.bulb.switch.state", true)
+            .await;
+        let other = Rule::from_yaml(
+            "id: b\ninputs: { x: device.zigbee2mqtt.gone.switch.state }\n\
+             triggers: [{ scene: party }, { state: x }]\n\
+             actions: [!light { target: zigbee2mqtt/lamp, on: true }]",
+        )
+        .unwrap();
+        let problems = house.core.problems(&other);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("zigbee2mqtt/gone") && problems[1].contains("party"));
+
+        assert!(house.core.overlaps(&other).is_empty());
+        let config: room_light::Config = serde_yaml::from_str(&format!(
+            "room: hall\noccupied_by: [{MOTION}]\nlights: [zigbee2mqtt/lamp]"
+        ))
+        .unwrap();
+        let now = house.now;
+        house.core.set_rooms(vec![config], now).await.unwrap();
+        house
+            .core
+            .set_rules(vec![other.clone()], now)
+            .await
+            .unwrap();
+        assert_eq!(house.core.overlaps(&other).len(), 1, "not with itself");
+        let twin = Rule {
+            id: "c".into(),
+            ..other
+        };
+        assert_eq!(house.core.overlaps(&twin).len(), 2);
     }
 
     #[tokio::test]

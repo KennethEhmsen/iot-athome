@@ -40,7 +40,7 @@ Rules get the triggers `{ scene: film }` and `{ house: night }`, the actions `!s
 
 ## Consequences
 
-- Everyone who can sign in can start, change and delete scenes, until the gateway knows roles.
+- Everyone who can sign in can start scenes. Only administrators change them ([ADR-0022](0022-rules-in-the-panel.md)).
 - Only lights behind an adapter with the combined `light` command can be in a scene. Today that is Zigbee.
 - A scene whose room is deleted stays, and is shown with those for the whole house.
 - "Lights off" in the panel leaves plugs alone, unless a scene in the room uses them as a lamp.

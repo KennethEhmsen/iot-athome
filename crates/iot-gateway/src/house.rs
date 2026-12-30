@@ -18,7 +18,7 @@ use crate::handlers::{internal, DeleteResponse};
 use crate::rooms::{automation_error, ApiResult};
 use crate::state::AppState;
 
-type User = Option<Extension<Claims>>;
+pub type User = Option<Extension<Claims>>;
 
 #[derive(Debug, Serialize)]
 pub struct SceneJson {
@@ -54,7 +54,7 @@ fn answer(house: Option<House>) -> ApiResult<HouseJson> {
 }
 
 /// Who asked, for the audit log.
-fn name(user: User) -> String {
+pub fn name(user: User) -> String {
     user.map_or_else(|| "panel".into(), |Extension(claims)| claims.sub)
 }
 

@@ -9,6 +9,8 @@ import Devices from "./pages/Devices";
 import Home from "./pages/Home";
 import Room from "./pages/Room";
 import Rooms from "./pages/Rooms";
+import Rule from "./pages/Rule";
+import Rules from "./pages/Rules";
 import SignIn from "./pages/SignIn";
 
 export default function App() {
@@ -18,13 +20,13 @@ export default function App() {
   const finishingSignIn = location.pathname === "/callback";
   return (
     <div className="min-h-screen flex flex-col">
-      <header className="border-b border-white/10 px-6 py-4 flex items-center justify-between gap-4">
+      <header className="border-b border-white/10 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
         <h1>
           <img src="/logo-dark.svg" alt="" width={163} height={36} className="h-9 w-auto" />
           <span className="sr-only">IoT-AtHome</span>
         </h1>
         {signedIn && (
-          <nav className="flex gap-4 text-sm">
+          <nav className="flex gap-4 text-sm max-sm:order-last max-sm:w-full max-sm:justify-between">
             <NavLink to="/" className={linkClass} end>
               <Icon name="home" className="hidden sm:block h-5 w-5" />
               Home
@@ -37,6 +39,10 @@ export default function App() {
               <Icon name="devices" className="hidden sm:block h-5 w-5" />
               Devices
             </NavLink>
+            <NavLink to="/rules" className={linkClass}>
+              <Icon name="automation" className="hidden sm:block h-5 w-5" />
+              Rules
+            </NavLink>
           </nav>
         )}
         <UserBadge />
@@ -48,6 +54,10 @@ export default function App() {
               <Route path="/" element={<Home />} />
               <Route path="/rooms" element={<Rooms />} />
               <Route path="/rooms/:id" element={<Room />} />
+              <Route path="/rules" element={<Rules />} />
+              <Route path="/rules/:id" element={<Rule />} />
+              {/* Not under rules/, where it could be a rule's id. */}
+              <Route path="/new-rule" element={<Rule />} />
               <Route path="/devices" element={<Devices />} />
               <Route path="/devices/:id/history" element={<DeviceHistory />} />
               <Route path="/callback" element={<Callback />} />

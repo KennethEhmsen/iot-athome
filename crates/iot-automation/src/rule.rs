@@ -555,10 +555,9 @@ impl Rule {
     /// doesn't parse; `Validation` for structurally-bad rules
     /// (empty triggers list etc.).
     pub fn from_yaml(src: &str) -> Result<Self, RuleError> {
-        use sha2::{Digest as _, Sha256};
         let raw: RawRule = serde_yaml::from_str(src)?;
         let mut rule = Self::compile(raw)?;
-        rule.hash = hex::encode(Sha256::digest(src));
+        rule.hash = crate::rule_file::version(src);
         Ok(rule)
     }
 

@@ -78,6 +78,6 @@ echo
 echo "logs: var/iot-registry.log, var/iot-gateway.log, var/iot-plugin-host.log, var/iot-automation.log"
 echo "gateway http: http://127.0.0.1:8081/healthz"
 [[ "${IOT_ALLOW_ANONYMOUS:-}" == "true" ]] ||
-  echo "panel login: user 'user', password IOT_DEV_PASSWORD in $CERTS/keycloak/keycloak.env"
+  echo "panel login: 'admin' (may change rules, rooms and scenes) or 'user', password IOT_DEV_PASSWORD in $CERTS/keycloak/keycloak.env"
 [[ -z "${IOT_OIDC__PUBLIC_ISSUER_URL:-}" ]] || echo "phones and tablets: https://$lan_host:8443"
 echo "stop:  bash tools/stop-dev.sh"

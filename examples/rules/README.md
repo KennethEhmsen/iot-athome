@@ -20,6 +20,10 @@ The engine reads every `*.yaml` in its rules directory
 couple of seconds. A rule that doesn't compile is logged; if it worked before
 the edit, the old version stays in use.
 
+Rules can also be made in the panel, under Rules, by an administrator. They
+are the same files. The panel's form can't keep comments, so it opens a file
+that has them as YAML.
+
 ```sh
 iotctl rule add examples/rules/lights-on-by-intent.yaml
 ```

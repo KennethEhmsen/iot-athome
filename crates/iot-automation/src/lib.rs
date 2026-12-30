@@ -16,6 +16,8 @@ pub mod expr;
 pub mod look;
 pub mod room_light;
 pub mod rule;
+mod rule_edit;
+pub mod rule_file;
 pub mod scene;
 pub mod store;
 pub mod template;

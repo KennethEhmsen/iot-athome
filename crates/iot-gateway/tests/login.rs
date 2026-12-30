@@ -222,3 +222,82 @@ async fn a_changed_or_unsigned_token_is_refused() {
         assert_eq!(s.try_token(Some(&unsigned)).await, REFUSED, "{alg}");
     }
 }
+
+#[tokio::test]
+async fn only_an_administrator_changes_how_the_house_works() {
+    let s = setup().await;
+    let user = s.token(&s.claims());
+    let mut claims = s.claims();
+    claims["realm_access"] = json!({ "roles": ["iot-user", "iot-operator"] });
+    let operator = s.token(&claims);
+    claims["realm_access"] = json!({ "roles": ["iot-user", "iot-admin"] });
+    let admin = s.token(&claims);
+    let status = |token: String, method: &'static str, path: &'static str, body: Value| {
+        let request = reqwest::Client::new()
+            .request(method.parse().unwrap(), format!("{}{path}", s.gateway))
+            .bearer_auth(token)
+            .json(&body);
+        async move { request.send().await.unwrap().status() }
+    };
+
+    for (method, path, body) in [
+        ("POST", "/api/v1/devices", json!({})),
+        ("DELETE", "/api/v1/devices/x", json!({})),
+        ("PUT", "/api/v1/devices/x/rooms", json!({ "rooms": [] })),
+        ("POST", "/api/v1/rooms", json!({ "name": "a" })),
+        ("PUT", "/api/v1/rooms/a", json!({ "name": "a" })),
+        ("DELETE", "/api/v1/rooms/a", json!({})),
+        ("PUT", "/api/v1/rooms/a/light", json!({})),
+        ("DELETE", "/api/v1/rooms/a/light", json!({})),
+        ("POST", "/api/v1/scenes", json!({ "config": {} })),
+        ("PUT", "/api/v1/scenes/a", json!({ "config": {} })),
+        ("DELETE", "/api/v1/scenes/a", json!({})),
+        ("POST", "/api/v1/rules", json!({})),
+        ("PUT", "/api/v1/rules/a", json!({})),
+        ("DELETE", "/api/v1/rules/a", json!({})),
+        ("PUT", "/api/v1/rules/a/enabled", json!({ "enabled": true })),
+        ("POST", "/api/v1/rule-test", json!({})),
+    ] {
+        for token in [&user, &operator] {
+            let got = status(token.clone(), method, path, body.clone()).await;
+            assert_eq!(got, StatusCode::FORBIDDEN, "{method} {path}");
+        }
+        // Past the door; the services behind it don't run here.
+        let got = status(admin.clone(), method, path, body).await;
+        assert!(
+            ![
+                StatusCode::FORBIDDEN,
+                StatusCode::UNAUTHORIZED,
+                StatusCode::NOT_FOUND
+            ]
+            .contains(&got),
+            "{method} {path}: {got}"
+        );
+    }
+    for (method, path, body) in [
+        ("GET", "/api/v1/rooms", json!({})),
+        ("GET", "/api/v1/rooms/a/light", json!({})),
+        ("GET", "/api/v1/house", json!({})),
+        ("PUT", "/api/v1/house/mode", json!({ "mode": "night" })),
+        ("POST", "/api/v1/house/undo", json!({})),
+        ("POST", "/api/v1/scenes/a/start", json!({})),
+        ("GET", "/api/v1/rules", json!({})),
+        ("GET", "/api/v1/rules/a/traces", json!({})),
+    ] {
+        let got = status(user.clone(), method, path, body).await;
+        assert!(got.is_server_error(), "{method} {path}: {got}");
+    }
+
+    for (token, admin) in [(user, false), (admin, true)] {
+        let me: Value = reqwest::Client::new()
+            .get(format!("{}/api/v1/me", s.gateway))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(me["admin"], admin);
+    }
+}

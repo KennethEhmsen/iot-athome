@@ -31,6 +31,23 @@ service AutomationService {
   rpc SaveScene(SaveSceneRequest) returns (SaveSceneResponse);
 
   rpc DeleteScene(DeleteSceneRequest) returns (DeleteSceneResponse);
+
+  // All rule files, also those with errors.
+  rpc ListRules(ListRulesRequest) returns (ListRulesResponse);
+
+  // Check and save a rule, new or existing. It applies at once.
+  rpc SaveRule(SaveRuleRequest) returns (SaveRuleResponse);
+
+  // Turn a rule on or off and leave the rest of its file alone.
+  rpc SetRuleEnabled(SetRuleEnabledRequest) returns (SetRuleEnabledResponse);
+
+  rpc DeleteRule(DeleteRuleRequest) returns (DeleteRuleResponse);
+
+  // Tell what a rule would do if it were woken now. Sends and saves nothing.
+  rpc TryRule(TryRuleRequest) returns (TryRuleResponse);
+
+  // When a rule ran, or didn't, and why. Newest first.
+  rpc ListRuleTraces(ListRuleTracesRequest) returns (ListRuleTracesResponse);
 }
 
 message RoomLight {
@@ -120,4 +137,79 @@ message DeleteSceneRequest {
 }
 message DeleteSceneResponse {
   bool deleted = 1;
+}
+
+message Rule {
+  string id = 1;
+  // The file as it is.
+  string yaml = 2;
+  // The same as JSON, with an action's tag as its key. Empty if the file
+  // can't be read as YAML.
+  string config_json = 3;
+  // Changes whenever the file does.
+  string version = 4;
+  // What is wrong with the file. An earlier version may still be in use.
+  string error = 5;
+  string status_json = 6;
+}
+
+// A rule from a person: either of these.
+message RuleSource {
+  string yaml = 1;
+  string config_json = 2;
+}
+
+message ListRulesRequest {}
+message ListRulesResponse {
+  repeated Rule rules = 1;
+}
+
+message SaveRuleRequest {
+  // Empty for a new rule. Its id is then the one in the source, or made from
+  // the name.
+  string id = 1;
+  RuleSource source = 2;
+  // The version that was edited. Another one in the file refuses the save.
+  string version = 3;
+  string requested_by = 4;
+}
+message SaveRuleResponse {
+  Rule rule = 1;
+  // What else controls the same lamps.
+  repeated string notes = 2;
+}
+
+message SetRuleEnabledRequest {
+  string id = 1;
+  bool enabled = 2;
+  string requested_by = 3;
+}
+message SetRuleEnabledResponse {
+  Rule rule = 1;
+}
+
+message DeleteRuleRequest {
+  string id = 1;
+  string requested_by = 2;
+}
+message DeleteRuleResponse {
+  bool deleted = 1;
+}
+
+message TryRuleRequest {
+  RuleSource source = 1;
+}
+message TryRuleResponse {
+  // The source in both shapes, to switch between them.
+  string yaml = 1;
+  string config_json = 2;
+  string result_json = 3;
+  repeated string notes = 4;
+}
+
+message ListRuleTracesRequest {
+  string id = 1;
+}
+message ListRuleTracesResponse {
+  string traces_json = 1;
 }
