@@ -87,8 +87,18 @@ const SERVICES: &[ServiceAcl] = &[
     },
     ServiceAcl {
         name: "automation",
-        publish: &["cmd.>", "automation.>", "alert.>", "sys.automation.>"],
-        subscribe: &["device.>", "command.intent.>"],
+        publish: &[
+            "cmd.>",
+            "automation.>",
+            "alert.>",
+            "sys.automation.>",
+            // Read the last known values at startup.
+            "$JS.API.STREAM.INFO.DEVICE_STATE",
+            "$JS.API.CONSUMER.CREATE.DEVICE_STATE",
+            "$JS.API.CONSUMER.INFO.DEVICE_STATE.>",
+            "$JS.API.CONSUMER.MSG.NEXT.DEVICE_STATE.>",
+        ],
+        subscribe: &["device.>", "command.intent.>", "_INBOX.>"],
     },
     ServiceAcl {
         name: "iot-voice",

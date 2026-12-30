@@ -138,7 +138,7 @@ async fn main() -> Result<()> {
         Command::Ping => cmd_ping().await,
         Command::Device(sub) => cmd_device(&cli.registry, sub).await,
         Command::Plugin(sub) => plugin::run(sub),
-        Command::Rule(sub) => rule::run(sub),
+        Command::Rule(sub) => rule::run(sub).await,
         Command::Nats(sub) => nats::run(sub),
         Command::Mosquitto(sub) => mosquitto::run(sub),
         Command::History(sub) => history::run(sub).await,

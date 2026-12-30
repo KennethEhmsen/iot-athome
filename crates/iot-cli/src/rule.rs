@@ -1,8 +1,9 @@
-//! `iotctl rule …` — add, list, delete, test (M3 W2.3).
+//! `iotctl rule …` — add, list, delete, trace, test (M3 W2.3).
 //!
 //! The CLI surface for the automation engine. Rules live on disk as
 //! YAML files in `<rules_dir>/<id>.yaml`; `add` validates + copies a
 //! file in, `list` enumerates installed rules, `delete` removes one,
+//! `trace` shows what the engine did with one,
 //! and `test` dry-runs a rule against a synthetic payload without
 //! touching the bus — the fastest way to iterate on a rule's `when`
 //! expression.
@@ -11,11 +12,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context as _, Result};
-use chrono::Timelike as _;
+use chrono::{Local, NaiveTime};
 use clap::Subcommand;
 
-use iot_automation::expr::{self, LocalTime, Vars};
-use iot_automation::rule::{Fire, RawAction, Rule};
+use iot_automation::expr::{self, Vars};
+use iot_automation::rule::{Fire, RawAction, Rule, Trigger};
+use iot_automation::store::Store;
 use iot_automation::template::interpolate;
 
 /// Default rules directory. Kept in sync with the automation engine's
@@ -46,14 +48,23 @@ pub enum RuleCmd {
         #[arg(long, env = "IOT_RULES_DIR", default_value = DEFAULT_RULES_DIR)]
         rules_dir: PathBuf,
     },
+    /// Show the latest times the engine ran a rule, or chose not to, and why.
+    Trace {
+        id: String,
+        /// The engine's `automation_db`.
+        #[arg(long, env = "IOT_AUTOMATION_DB", default_value = "var/automation.db")]
+        db: PathBuf,
+        #[arg(long, default_value_t = 20)]
+        limit: u16,
+    },
     /// Dry-run a rule against a synthetic `(subject, payload)` without
     /// touching the bus. Prints whether the `when` expression
     /// evaluates true and what actions the rule would have emitted.
     Test {
         /// Path to the rule YAML file.
         rule: PathBuf,
-        /// Trigger subject to simulate. Defaults to the rule's first
-        /// declared trigger.
+        /// Trigger subject to simulate. Defaults to the subject of the
+        /// rule's first trigger. Clock and sun triggers have none.
         #[arg(long)]
         subject: Option<String>,
         /// Inline JSON payload. Accepts either raw JSON
@@ -66,11 +77,14 @@ pub enum RuleCmd {
         inputs: String,
         /// Time of day for `now`, as HH:MM. Defaults to the current time.
         #[arg(long, value_parser = parse_time)]
-        time: Option<LocalTime>,
+        time: Option<NaiveTime>,
+        /// Degrees above the horizon, for `sun.elevation`.
+        #[arg(long, allow_negative_numbers = true)]
+        sun_elevation: Option<f64>,
     },
 }
 
-pub fn run(cmd: &RuleCmd) -> Result<()> {
+pub async fn run(cmd: &RuleCmd) -> Result<()> {
     match cmd {
         RuleCmd::Add {
             path,
@@ -85,7 +99,16 @@ pub fn run(cmd: &RuleCmd) -> Result<()> {
             payload,
             inputs,
             time,
-        } => test(rule, subject.as_deref(), payload, inputs, *time),
+            sun_elevation,
+        } => test(
+            rule,
+            subject.as_deref(),
+            payload,
+            inputs,
+            *time,
+            *sun_elevation,
+        ),
+        RuleCmd::Trace { id, db, limit } => trace(id, db, *limit).await,
     }
 }
 
@@ -106,7 +129,12 @@ fn add(src: &Path, rules_dir: &Path, force: bool) -> Result<()> {
         );
     }
     fs::create_dir_all(rules_dir).with_context(|| format!("mkdir -p {}", rules_dir.display()))?;
-    fs::copy(src, &dest).with_context(|| format!("copy {} → {}", src.display(), dest.display()))?;
+    // The engine follows this directory, so the file has to appear whole. It
+    // only looks at `*.yaml`.
+    let part = dest.with_extension("part");
+    fs::copy(src, &part)
+        .and_then(|_| fs::rename(&part, &dest))
+        .with_context(|| format!("copy {} → {}", src.display(), dest.display()))?;
     println!(
         "installed rule {} ({} triggers, {} actions) → {}",
         rule.id,
@@ -159,6 +187,9 @@ fn list(rules_dir: &Path) -> Result<()> {
         };
         let description = truncate(description, 60);
         println!("{:<36} {:<60} {:<8}", r.id, description, r.actions.len());
+        if !r.enabled {
+            println!("    disabled");
+        }
         // Continuation line so the main row stays grep-friendly.
         for t in &r.triggers {
             println!("    trigger: {t}");
@@ -193,12 +224,8 @@ fn delete(id: &str, rules_dir: &Path) -> Result<()> {
 
 // ------------------------------------------------------------- test
 
-fn parse_time(arg: &str) -> Result<LocalTime, String> {
-    let time = chrono::NaiveTime::parse_from_str(arg, "%H:%M").map_err(|e| e.to_string())?;
-    Ok(LocalTime {
-        hour: time.hour(),
-        minute: time.minute(),
-    })
+fn parse_time(arg: &str) -> Result<NaiveTime, String> {
+    NaiveTime::parse_from_str(arg, "%H:%M").map_err(|e| e.to_string())
 }
 
 fn test(
@@ -206,16 +233,23 @@ fn test(
     subject_override: Option<&str>,
     payload: &str,
     inputs: &str,
-    time: Option<LocalTime>,
+    time: Option<NaiveTime>,
+    sun_elevation: Option<f64>,
 ) -> Result<()> {
     let rule = Rule::from_file(rule_path)
         .with_context(|| format!("compile rule {}", rule_path.display()))?;
     let subject = subject_override
         .map(ToOwned::to_owned)
-        .or_else(|| rule.triggers.first().cloned())
+        .or_else(|| match rule.triggers.first()? {
+            Trigger::Subject(subject) => Some(subject.clone()),
+            other => other.input().map_or_else(
+                || Some(other.to_string()),
+                |name| rule.inputs.get(name).cloned(),
+            ),
+        })
         .ok_or_else(|| anyhow!("rule has no triggers and no --subject provided"))?;
 
-    if !rule.triggers_on(&subject) {
+    if subject_override.is_some() && !rule.triggers_on(&subject) {
         println!(
             "subject `{subject}` does NOT match any of the rule's triggers; \
              the rule would not fire"
@@ -224,26 +258,27 @@ fn test(
     }
 
     let payload_json = read_payload(payload)?;
+    let now = Local::now();
+    let now = match time {
+        Some(time) => now
+            .with_time(time)
+            .earliest()
+            .ok_or_else(|| anyhow!("the clocks skip {time} today"))?,
+        None => now,
+    };
     let vars = Vars {
         payload: payload_json.clone(),
-        inputs: serde_json::from_value(read_payload(inputs)?)
-            .context("--inputs must be a JSON object")?,
-        now: time.unwrap_or_else(LocalTime::now),
+        inputs: test_inputs(&rule, &subject, &payload_json, inputs)?,
+        now: now.fixed_offset(),
+        sun_elevation,
     };
-    if let Some(missing) = rule
-        .inputs
-        .keys()
-        .find(|k| vars.inputs.get(k.as_str()).is_none())
-    {
-        bail!("the rule needs a value for input `{missing}`; pass it with --inputs");
-    }
     println!("rule    {}", rule.id);
     println!("subject {subject}");
     println!("payload {payload_json}");
     if !rule.inputs.is_empty() {
         println!("inputs  {}", serde_json::to_string(&vars.inputs)?);
     }
-    println!("time    {:02}:{:02}", vars.now.hour, vars.now.minute);
+    println!("time    {}", vars.now.format("%a %H:%M"));
 
     match expr::eval_bool(&rule.when, &vars) {
         Ok(true) => {
@@ -275,11 +310,78 @@ fn test(
                         let message = interpolate(message, &subject, &payload_json);
                         println!("  log     → {level}: {message}");
                     }
+                    RawAction::Light(light) => {
+                        println!("  light   → {} {}", light.subject, light.payload);
+                    }
+                    RawAction::Wait(span) => println!("  wait    → {} s", span.0.num_seconds()),
+                    RawAction::Require(check) => println!("  require → {}", check.source),
                 }
             }
         }
         Ok(false) => println!("when    → false; rule would NOT fire"),
         Err(e) => println!("when    → evaluation error: {e}"),
+    }
+    Ok(())
+}
+
+/// The rule's inputs as the engine would see them: `--inputs`, with the
+/// message that woke the rule already in place.
+fn test_inputs(
+    rule: &Rule,
+    subject: &str,
+    payload: &serde_json::Value,
+    inputs: &str,
+) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let mut inputs: serde_json::Map<_, _> =
+        serde_json::from_value(read_payload(inputs)?).context("--inputs must be a JSON object")?;
+    for (name, input_subject) in &rule.inputs {
+        if input_subject == subject && !inputs.contains_key(name) {
+            inputs.insert(name.clone(), payload.clone());
+        }
+        if !inputs.contains_key(name) {
+            println!("note    input `{name}` has no value; pass one with --inputs");
+            inputs.insert(name.clone(), serde_json::json!({ "known": false }));
+        }
+        if let Some(input) = inputs.get_mut(name).and_then(|v| v.as_object_mut()) {
+            input.entry("known").or_insert_with(|| true.into());
+            input.entry("age_s").or_insert_with(|| 0.into());
+        }
+    }
+    Ok(inputs)
+}
+
+// ------------------------------------------------------------- trace
+
+async fn trace(id: &str, db: &Path, limit: u16) -> Result<()> {
+    if !db.is_file() {
+        bail!(
+            "{} does not exist; pass the engine's automation_db with --db",
+            db.display()
+        );
+    }
+    let read = async {
+        Store::open_read_only(db)
+            .await?
+            .traces(id, limit.into())
+            .await
+    };
+    let traces = read
+        .await
+        .with_context(|| format!("read {}", db.display()))?;
+    if traces.is_empty() {
+        println!("(nothing recorded for rule {id})");
+    }
+    for t in traces {
+        let at = t.last_at.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S");
+        print!("{at}  {:<9} {}", t.outcome, t.trigger);
+        if t.times > 1 {
+            print!(" (x{})", t.times);
+        }
+        println!();
+        if !t.reason.is_empty() {
+            println!("    {}", t.reason);
+        }
+        println!("    {}", t.detail);
     }
     Ok(())
 }
@@ -355,6 +457,26 @@ actions:
         // Second delete should fail with a clear message.
         let err = delete("kitchen-fan-hot", rules_dir.path()).unwrap_err();
         assert!(format!("{err:#}").contains("not installed"));
+    }
+
+    #[tokio::test]
+    async fn trace_reads_the_engines_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("automation.db");
+        assert!(trace("r", &db, 5).await.is_err(), "no database");
+        let store = Store::open(&db).await.unwrap();
+        let entry = iot_automation::store::Trace {
+            first_at: chrono::Utc::now(),
+            last_at: chrono::Utc::now(),
+            times: 2,
+            trigger: "at 22:30".into(),
+            outcome: "skipped".into(),
+            reason: "the condition is false".into(),
+            detail: serde_json::json!({}),
+        };
+        store.add_trace("r", &entry).await.unwrap();
+        // While the engine has it open.
+        trace("r", &db, 5).await.unwrap();
     }
 
     #[test]

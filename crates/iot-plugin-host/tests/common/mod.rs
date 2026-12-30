@@ -46,6 +46,7 @@ pub fn write_certs(dir: &Path) {
 
 pub async fn start_nats(certs: &Path) -> (ContainerAsync<GenericImage>, iot_bus::Config) {
     let conf = r#"port: 4222
+jetstream { store_dir: "/tmp/js" }
 tls { cert_file: "/c/leaf.crt", key_file: "/c/leaf.key", ca_file: "/c/ca.crt", verify: true }
 "#;
     let mut image = GenericImage::new("nats", "2.10-alpine")

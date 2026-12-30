@@ -14,7 +14,7 @@ A snapshot, not a source of truth: the code, the ADRs and the milestone plans wi
 | Phones and tablets | HTTPS on the home network, off until `tools/lan.sh` turns it on ([guide](runbooks/phone-access.md)). Tested with an emulated phone browser, not yet with a real phone. |
 | Device state | A plugin publishes state, the registry registers the device, and the gateway streams it to the panel. The last known state survives a panel reload. |
 | Device control | On, off and toggle for Zigbee, from a rule, `iot-voice send` or the panel's switch (on/off) to `zigbee2mqtt/<name>/set`. Brightness and colour from a rule or the panel's sliders. **Tested with a simulated bulb, not yet with a real one.** |
-| Rules | YAML with CEL conditions, triggered by device state or voice intents. A rule can combine several devices' last values with the time of day, for example to light a lamp when it is overcast. Read once at startup. |
+| Rules | YAML with CEL conditions, triggered by device state, durations ("no motion for 5 minutes"), clock times, the sun or voice intents. Timers survive a restart, edits take effect at once, and `iotctl rule trace` tells why a rule did or did not run. **Tested with simulated devices, not yet with real ones.** |
 | Plugins | WASM components with per-manifest limits on bus, MQTT, HTTP and CPU. The host can wake a plugin on a timer and hand it settings. Restarted on crash, parked after repeated crashes. |
 | Voice | Text intents work. Microphone, Whisper and wake phrase are behind build features. |
 | History | Optional TimescaleDB backend with a chart in the panel. |
@@ -36,7 +36,6 @@ A snapshot, not a source of truth: the code, the ADRs and the milestone plans wi
 - The gateway ignores roles, so a guest account would not be read-only.
 - Keycloak and the panel answer on the PC they run on only. Phones and tablets need HTTPS and a name the whole network knows.
 - No white tone (colour temperature) and no scenes.
-- `iot-automation` reads its rules only at startup.
 - A Zigbee device with capital letters in its name can be controlled only after it has reported once.
 - Mosquitto's ACL in the dev stack still lets every client use every topic. `iotctl mosquitto regen-acl` can generate a strict one.
 - There is no packaging for a permanent installation. `tools/run-dev.sh` is a developer loop.

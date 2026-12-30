@@ -22,8 +22,8 @@ use std::time::Duration;
 use common::{container_runtime, install_plugin, repo_root, start_nats, write_certs};
 use futures::StreamExt as _;
 use iot_automation::engine::Engine;
-use iot_automation::expr::LocalTime;
-use iot_automation::rule;
+use iot_automation::rule::{self, RuleDir};
+use iot_automation::store::Store;
 use iot_bus::Bus;
 use iot_plugin_host::mqtt::{MqttBroker, MqttBrokerConfig, MqttRouter};
 use iot_plugin_host::{build_engine, supervisor, HostBindings};
@@ -65,6 +65,23 @@ fn spawn_fake_bulb(port: u16) {
     let mut opts = MqttOptions::new("fake-bulb", "localhost", port);
     opts.set_keep_alive(Duration::from_secs(5));
     let (client, mut events) = AsyncClient::new(opts, 16);
+    let (asked, mut sets) = tokio::sync::mpsc::unbounded_channel();
+    // On its own: `poll` connects, and a `select!` with the report timer could
+    // drop it halfway. The broker may then see the old connection last and
+    // close the new one, as both are `fake-bulb`.
+    tokio::spawn(async move {
+        loop {
+            if let Event::Incoming(Packet::Publish(p)) =
+                events.poll().await.expect("fake bulb mqtt")
+            {
+                let set: serde_json::Map<_, _> =
+                    serde_json::from_slice(&p.payload).expect("set body is JSON");
+                if asked.send(set).is_err() {
+                    return;
+                }
+            }
+        }
+    });
     tokio::spawn(async move {
         let topic = format!("zigbee2mqtt/{BULB}");
         let mut state = serde_json::json!({"state": "OFF", "brightness": 254});
@@ -75,15 +92,15 @@ fn spawn_fake_bulb(port: u16) {
         let mut report = tokio::time::interval(Duration::from_millis(300));
         loop {
             tokio::select! {
-                event = events.poll() => {
-                    if let Event::Incoming(Packet::Publish(p)) = event.expect("fake bulb mqtt") {
-                        let set: serde_json::Map<_, _> =
-                            serde_json::from_slice(&p.payload).expect("set body is JSON");
-                        state.as_object_mut().unwrap().extend(set);
-                    }
+                set = sets.recv() => {
+                    let Some(set) = set else { return };
+                    state.as_object_mut().unwrap().extend(set);
                 }
                 _ = report.tick() => {
-                    client.try_publish(&topic, QoS::AtLeastOnce, false, state.to_string()).unwrap();
+                    let report = state.to_string();
+                    if client.publish(&topic, QoS::AtLeastOnce, false, report).await.is_err() {
+                        return;
+                    }
                 }
             }
         }
@@ -177,9 +194,12 @@ async fn start_house() -> House {
     ));
 
     let rules = rule::load_dir(&repo_root().join("examples/rules")).unwrap();
-    let noon = || LocalTime {
-        hour: 12,
-        minute: 0,
+    let noon = || {
+        let noon = chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+        chrono::Local::now()
+            .with_time(noon)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
     };
     tokio::spawn(Engine::new(rules, bus.clone()).with_clock(noon).run());
 
@@ -296,4 +316,72 @@ async fn intent_turns_the_bulb_on_through_the_example_rule() {
         wait_for(&mut reports, value).await;
     }
     assert!(!supervisor::is_dead_lettered(house.plugin_dir.path()));
+}
+
+/// The engine with a rule directory and a database, as the service runs it.
+async fn start_engine(bus: &Bus, dir: &std::path::Path) -> tokio::task::JoinHandle<()> {
+    let store = Store::open(&dir.join("automation.db")).await.unwrap();
+    let engine = Engine::from_dir(RuleDir::new(dir), bus.clone()).with_store(store);
+    tokio::spawn(async move { engine.run().await.unwrap() })
+}
+
+/// Publish a motion sensor's value the way the adapter does.
+async fn report_motion(bus: &Bus, motion: bool) {
+    let state = EntityState {
+        value: Some(motion.into()),
+        ..Default::default()
+    };
+    bus.publish_proto(
+        "device.zigbee2mqtt.hall-motion.occupancy.state",
+        "iot.device.v1.EntityState",
+        state.encode_to_vec(),
+        None,
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn motion_lights_the_bulb_and_a_restart_does_not_leave_it_on() {
+    if !container_runtime() {
+        return;
+    }
+    let mut house = start_house().await;
+    let (bus, states) = (&house.bus, &mut house.states);
+    // The registry's job in a real house.
+    bus.ensure_device_state_stream().await.unwrap();
+    report_motion(bus, false).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start_engine(bus, dir.path()).await;
+    // Added while the engine runs.
+    for (file, hold) in [("hall-light-on.yaml", ""), ("hall-light-off.yaml", "6s")] {
+        let example = std::fs::read_to_string(repo_root().join("examples/rules").join(file))
+            .unwrap()
+            .replace("hall-bulb", "kitchen-bulb")
+            .replace("5m", hold);
+        std::fs::write(dir.path().join(file), example).unwrap();
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let mut brightness = bus
+        .raw()
+        .subscribe("device.zigbee2mqtt.kitchen-bulb.brightness.state")
+        .await
+        .unwrap();
+    report_motion(bus, true).await;
+    wait_for_switch(states, true).await;
+    wait_for(&mut brightness, 60.0.into()).await;
+
+    // The engine stops during the wait and the time runs out meanwhile.
+    report_motion(bus, false).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    engine.abort();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let engine = start_engine(bus, dir.path()).await;
+    // Well before the six seconds a forgetful engine would start over with.
+    tokio::time::timeout(Duration::from_secs(4), wait_for_switch(states, false))
+        .await
+        .expect("the light went off at once after the restart");
+    engine.abort();
 }

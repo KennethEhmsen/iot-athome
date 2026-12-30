@@ -1,0 +1,14 @@
+# Motion → light. hall-light-off.yaml is the other half. Both need a motion
+# sensor called `hall-motion` and a bulb called `hall-bulb` in zigbee2mqtt.
+id: hall-light-on
+name: Hall light on
+description: Turn the hall light on when someone comes in and it is dark.
+inputs:
+  motion: device.zigbee2mqtt.hall-motion.occupancy.state
+  light: device.zigbee2mqtt.hall-motion.illuminance.state
+triggers:
+  - { state: motion, to: true }
+# Without a light reading, count it as dark.
+when: "!light.known || light.value < 30.0"
+actions:
+  - !light { target: zigbee2mqtt/hall-bulb, brightness: 60, transition: 1s }

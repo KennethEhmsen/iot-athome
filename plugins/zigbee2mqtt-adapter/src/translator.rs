@@ -56,6 +56,12 @@ pub fn entity_spec(key: &str) -> Option<EntitySpec> {
             device_class: "pressure",
             capability: "pressure",
         },
+        "illuminance" => EntitySpec {
+            type_: "sensor.illuminance",
+            unit: "lx",
+            device_class: "illuminance",
+            capability: "illuminance",
+        },
         "battery" => EntitySpec {
             type_: "sensor.battery",
             unit: "%",
@@ -68,7 +74,7 @@ pub fn entity_spec(key: &str) -> Option<EntitySpec> {
             device_class: "signal_strength",
             capability: "link_quality",
         },
-        "occupancy" | "motion" => EntitySpec {
+        "occupancy" | "motion" | "presence" => EntitySpec {
             type_: "binary_sensor.motion",
             unit: "",
             device_class: "motion",
@@ -228,6 +234,7 @@ mod tests {
             entity_spec("occupancy").expect("occupancy").device_class,
             "motion"
         );
+        assert_eq!(entity_spec("illuminance").expect("illuminance").unit, "lx");
         assert!(entity_spec("last_seen").is_none());
     }
 

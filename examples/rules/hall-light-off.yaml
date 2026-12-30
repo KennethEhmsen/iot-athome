@@ -1,0 +1,11 @@
+# The other half of hall-light-on.yaml. New motion starts the five minutes
+# over, and a restart of the engine doesn't.
+id: hall-light-off
+name: Hall light off
+description: Turn the hall light off five minutes after the last motion.
+inputs:
+  motion: device.zigbee2mqtt.hall-motion.occupancy.state
+triggers:
+  - { state: motion, to: false, for: 5m }
+actions:
+  - !light { target: zigbee2mqtt/hall-bulb, on: false, transition: 5s }

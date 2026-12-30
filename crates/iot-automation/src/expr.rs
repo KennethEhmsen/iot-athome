@@ -18,7 +18,7 @@
 //! let yes = expr::eval_bool(&expr, &serde_json::json!({"value": 30, "unit": "C"}))?;
 //! ```
 //!
-//! The root bindings are `payload`, `now` and the rule's inputs; `payload` is the one the
+//! The root bindings are `payload`, `now`, `sun` and the rule's inputs; `payload` is the one the
 //! engine builds the JSON object from the bus message's protobuf
 //! decode, and the CLI's `iotctl rule test` builds it from the
 //! synthetic JSON the operator typed.
@@ -49,7 +49,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, Datelike as _, FixedOffset, Timelike as _};
 use thiserror::Error;
+
+use crate::time::Day;
 
 /// Hard upper bound on rule-source byte length.
 ///
@@ -145,25 +148,6 @@ pub fn parse(src: &str) -> Result<Expr, ExprError> {
     })
 }
 
-/// Time of day where the engine runs, as `now` in a rule.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LocalTime {
-    pub hour: u32,
-    pub minute: u32,
-}
-
-impl LocalTime {
-    #[must_use]
-    pub fn now() -> Self {
-        use chrono::Timelike as _;
-        let now = chrono::Local::now();
-        Self {
-            hour: now.hour(),
-            minute: now.minute(),
-        }
-    }
-}
-
 /// The variables a rule's `when` can use.
 #[derive(Debug, Clone)]
 pub struct Vars {
@@ -171,7 +155,10 @@ pub struct Vars {
     pub payload: serde_json::Value,
     /// Last known payload of each of the rule's inputs, by name.
     pub inputs: serde_json::Map<String, serde_json::Value>,
-    pub now: LocalTime,
+    /// On the wall clock where the house is.
+    pub now: DateTime<FixedOffset>,
+    /// Degrees above the horizon; `None` if the location isn't set.
+    pub sun_elevation: Option<f64>,
 }
 
 impl Vars {
@@ -181,14 +168,15 @@ impl Vars {
         Self {
             payload,
             inputs: serde_json::Map::new(),
-            now: LocalTime::now(),
+            now: chrono::Local::now().fixed_offset(),
+            sun_elevation: None,
         }
     }
 }
 
 /// Evaluate a parsed expression and coerce the result to `bool`.
 ///
-/// `payload` and `now` are exposed under those names, inputs under their
+/// `payload`, `now` and `sun` are exposed under those names, inputs under their
 /// own. Path lookups
 /// (`payload.foo.bar`) resolve via CEL's field selection.
 ///
@@ -200,9 +188,19 @@ impl Vars {
 pub fn eval_bool(expr: &Expr, vars: &Vars) -> Result<bool, ExprError> {
     use cel_interpreter::{Context, Value};
 
-    let now = serde_json::json!({ "hour": vars.now.hour, "minute": vars.now.minute });
+    let now = serde_json::json!({
+        "hour": vars.now.hour(),
+        "minute": vars.now.minute(),
+        "weekday": Day::from(vars.now.weekday()).as_str(),
+    });
+    // Without a location `sun` is empty, so a rule that uses it fails with
+    // "no such key: elevation" instead of guessing.
+    let sun = vars.sun_elevation.map_or_else(
+        || serde_json::json!({}),
+        |degrees| serde_json::json!({ "elevation": degrees }),
+    );
     let mut ctx = Context::default();
-    let built_in = [("payload", &vars.payload), ("now", &now)];
+    let built_in = [("payload", &vars.payload), ("now", &now), ("sun", &sun)];
     let inputs = vars
         .inputs
         .iter()
