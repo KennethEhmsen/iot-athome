@@ -137,6 +137,9 @@ mint_component zigbee-adapter "zigbee-adapter"      DNS:zigbee-adapter      DNS:
 # login (docs/runbooks/zigbee-sonoff.md).
 mint_component zigbee2mqtt    "zigbee2mqtt"         DNS:zigbee2mqtt         DNS:localhost
 
+# rtl_433 (433 MHz sensors), which also runs outside this repo.
+mint_component rtl433         "rtl433"              DNS:rtl433              DNS:localhost
+
 # Client cert used by `iotctl` and by the panel's device identity during dev.
 mint_component client         "dev-client"          DNS:dev-client          DNS:localhost
 

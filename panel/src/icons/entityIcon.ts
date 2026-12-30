@@ -31,6 +31,14 @@ export function entityIcon(key: string, value?: unknown): IconName | null {
         : Number(value) === 0
           ? "door-closed"
           : "contact-sensor";
+    case "opened": // 433 MHz contact that only tells when it opens
+      return value === true ? "door-open" : "contact-sensor";
+    case "water_leak":
+      return "leak";
+    case "smoke":
+      return "smoke";
+    case "tamper":
+      return "tamper";
     case "state": // rtl_433 "open"/"closed"; other adapters may reuse the key
       return value === "open" ? "door-open" : value === "closed" ? "door-closed" : null;
     case "switch": // zigbee2mqtt doesn't tell us whether it's a bulb or a plug

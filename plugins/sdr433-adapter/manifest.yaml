@@ -13,7 +13,7 @@
 schema_version: 1
 id: sdr433-adapter
 name: rtl_433 SDR Adapter
-version: 0.1.0
+version: 0.2.0
 description: >
   Bridges rtl_433 MQTT events into canonical EntityState bus events.
   Requires rtl_433 running externally with `-F mqtt://broker:1883,events`
@@ -24,7 +24,7 @@ license: "Apache-2.0 OR MIT"
 runtime: wasm-component
 abi:
   world: iot:plugin-host
-  version: 1.3.0
+  version: 1.4.0
 entrypoint: plugin.wasm
 
 capabilities:
@@ -34,6 +34,10 @@ capabilities:
   bus:
     publish:
       - "device.sdr433.>"
+
+# Ends alarms from sensors that never say "over".
+schedule:
+  interval_seconds: 10
 
 resources:
   memory_mb_max: 64

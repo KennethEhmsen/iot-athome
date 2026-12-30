@@ -44,29 +44,30 @@ pub fn publish_all(device_id: &str, envelope: &serde_json::Value) {
 
     for key in known_entity_keys(obj.keys().map(String::as_str)) {
         let Some(value) = obj.get(&key) else { continue };
-        let subject = format!("device.sdr433.{device_id}.{key}.state");
+        publish(device_id, &key, value.clone());
+    }
+}
 
-        let state = EntityState {
-            device_id: Some(Ulid {
-                value: device_id.to_owned(),
-            }),
-            entity_id: Some(Ulid {
-                value: format!("{device_id}::{key}"),
-            }),
-            value: Some(json_to_prost(value.clone())),
-            at: Some(current_timestamp()),
-            schema_version: 1,
-        };
-
-        let bytes = state.encode_to_vec();
-        match bus::publish(&subject, ENTITY_STATE_TYPE, &bytes) {
-            Ok(()) => {}
-            Err(e) => log::emit(
-                log::Level::Warn,
-                "sdr433-adapter",
-                &format!("bus.publish failed on {subject}: {}: {}", e.code, e.message),
-            ),
-        }
+/// Publish one EntityState on `device.sdr433.<device_id>.<entity>.state`.
+pub fn publish(device_id: &str, entity: &str, value: serde_json::Value) {
+    let subject = format!("device.sdr433.{device_id}.{entity}.state");
+    let state = EntityState {
+        device_id: Some(Ulid {
+            value: device_id.to_owned(),
+        }),
+        entity_id: Some(Ulid {
+            value: format!("{device_id}::{entity}"),
+        }),
+        value: Some(json_to_prost(value)),
+        at: Some(current_timestamp()),
+        schema_version: 1,
+    };
+    if let Err(e) = bus::publish(&subject, ENTITY_STATE_TYPE, &state.encode_to_vec()) {
+        log::emit(
+            log::Level::Warn,
+            "sdr433-adapter",
+            &format!("bus.publish failed on {subject}: {}: {}", e.code, e.message),
+        );
     }
 }
 

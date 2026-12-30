@@ -1,6 +1,6 @@
 [package]
 name = "sdr433-adapter"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "IoT-AtHome — WASM plugin that bridges rtl_433 MQTT events into canonical EntityState bus messages."
 publish = false
