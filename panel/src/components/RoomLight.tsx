@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import type { Device } from "../api/devices";
 import {
   getRoomLight,
@@ -10,6 +10,7 @@ import {
 import { lampsIn } from "../lamps";
 import { deviceName, errorText, type DeviceValues } from "../live";
 import { fromMinutes, toMinutes } from "../span";
+import { Check, Group, NumberField } from "./fields";
 import { button, card, field, quietButton } from "./styles";
 
 const POLL_MS = 5_000;
@@ -66,10 +67,13 @@ const withChosen = (options: Option[], chosen: string[]) => [
 /** Automatic light in one room: what it is doing, and its settings. */
 export function RoomLight({
   roomId,
+  admin,
   devices,
   valuesOf,
 }: {
   roomId: string;
+  /** May change the settings. */
+  admin: boolean;
   devices: Device[];
   valuesOf: (d: Device) => DeviceValues | undefined;
 }) {
@@ -110,7 +114,7 @@ export function RoomLight({
     <div className={`${card} space-y-3`}>
       <div className="flex flex-wrap items-center gap-3">
         <h3 className="mr-auto text-lg font-medium">Automatic light</h3>
-        {light && !editing && (
+        {admin && light && !editing && (
           <button type="button" className={quietButton} onClick={() => setEditing(true)}>
             {config ? "Change" : "Set up"}
           </button>
@@ -396,66 +400,5 @@ function Checks({
       ))}
       {options.length === 0 && <p className="text-sm text-amber-400">{none}</p>}
     </Group>
-  );
-}
-
-const Group = ({ legend, children }: { legend: string; children: ReactNode }) => (
-  <fieldset>
-    <legend className="mb-1 text-sm text-white/70">{legend}</legend>
-    {children}
-  </fieldset>
-);
-
-const Check = ({
-  label,
-  checked,
-  onChange,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-}) => (
-  <label className="flex min-h-11 items-center gap-3">
-    <input
-      type="checkbox"
-      className="h-5 w-5 shrink-0 accent-emerald-600"
-      checked={checked}
-      onChange={(e) => onChange(e.target.checked)}
-    />
-    {label}
-  </label>
-);
-
-function NumberField({
-  label,
-  value,
-  onChange,
-  ...limits
-}: {
-  label: string;
-  value: number;
-  onChange: (value: number) => void;
-  min: number;
-  max: number;
-  step?: number;
-}) {
-  // Its own text, so that it can be empty while someone types.
-  const [text, setText] = useState(String(value));
-  useEffect(() => setText((t) => (Number(t) === value ? t : String(value))), [value]);
-  return (
-    <label className="text-sm text-white/70">
-      {label}
-      <input
-        type="number"
-        required
-        {...limits}
-        className={`${field} mt-1 block w-28`}
-        value={text}
-        onChange={(e) => {
-          setText(e.target.value);
-          if (e.target.value && e.target.validity.valid) onChange(e.target.valueAsNumber);
-        }}
-      />
-    </label>
   );
 }

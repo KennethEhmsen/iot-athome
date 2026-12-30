@@ -29,7 +29,7 @@ Since the panel got a switch, anyone who could reach the gateway could turn lamp
 - When the panel reconnects its stream, about every 5 minutes, the switches are locked for half a second.
 - The token is in the stream's URL, because browsers can't send headers with a WebSocket. A proxy that logs URLs must leave `/stream` out.
 - Signing out ends the session in Keycloak. A copied token still works until it expires.
-- Roles are in the token but the gateway does not use them yet.
+- Roles are in the token. The gateway uses `iot-admin` ([ADR-0022](0022-rules-in-the-panel.md)).
 
 ## Alternatives considered
 

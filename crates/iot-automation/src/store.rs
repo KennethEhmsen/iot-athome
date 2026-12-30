@@ -4,8 +4,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use serde_json::Value;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
+};
 use sqlx::{Row as _, SqlitePool};
 
 pub type Result<T> = std::result::Result<T, sqlx::Error>;
@@ -31,7 +34,7 @@ pub struct Run {
 pub type Holds = BTreeMap<(String, usize), Option<DateTime<Utc>>>;
 
 /// How one attempt to run a rule went, and why.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Trace {
     pub first_at: DateTime<Utc>,
     pub last_at: DateTime<Utc>,
@@ -373,20 +376,34 @@ impl Store {
         .bind(limit)
         .fetch_all(&self.pool)
         .await?;
+        rows.iter().map(trace).collect()
+    }
+
+    /// Each rule's latest trace that isn't just "nothing to do".
+    pub async fn last_runs(&self) -> Result<HashMap<String, Trace>> {
+        let rows = sqlx::query(
+            "SELECT rule_id, first_at, last_at, times, trigger_by, outcome, reason, detail
+             FROM traces WHERE id IN
+                 (SELECT MAX(id) FROM traces WHERE outcome <> 'skipped' GROUP BY rule_id)",
+        )
+        .fetch_all(&self.pool)
+        .await?;
         rows.iter()
-            .map(|r| {
-                Ok(Trace {
-                    first_at: time(r.try_get("first_at")?),
-                    last_at: time(r.try_get("last_at")?),
-                    times: r.try_get("times")?,
-                    trigger: r.try_get("trigger_by")?,
-                    outcome: r.try_get("outcome")?,
-                    reason: r.try_get("reason")?,
-                    detail: json(r.try_get("detail")?),
-                })
-            })
+            .map(|r| Ok((r.try_get("rule_id")?, trace(r)?)))
             .collect()
     }
+}
+
+fn trace(row: &SqliteRow) -> Result<Trace> {
+    Ok(Trace {
+        first_at: time(row.try_get("first_at")?),
+        last_at: time(row.try_get("last_at")?),
+        times: row.try_get("times")?,
+        trigger: row.try_get("trigger_by")?,
+        outcome: row.try_get("outcome")?,
+        reason: row.try_get("reason")?,
+        detail: json(row.try_get("detail")?),
+    })
 }
 
 fn json(text: &str) -> Value {

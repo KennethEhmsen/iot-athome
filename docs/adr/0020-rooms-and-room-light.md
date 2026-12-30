@@ -43,7 +43,7 @@ levels:                 # percent, by time of day
 - Deleting a room needs the engine to be running, because its light settings go first.
 - A motion sensor that dies while it reports motion would keep the light on for ever. After 4 hours of silence it no longer counts.
 - Only lights behind an adapter that takes the combined `light` command can be used. Today that is Zigbee.
-- Everyone who can sign in can change rooms and their light, until the gateway knows roles.
+- Only administrators change rooms and their settings. Everyone can use the light ([ADR-0022](0022-rules-in-the-panel.md)).
 
 ## Alternatives considered
 

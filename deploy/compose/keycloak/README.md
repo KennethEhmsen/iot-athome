@@ -10,7 +10,7 @@ Imports the `iotathome` realm on first boot via `--import-realm`.
 | URL | `http://localhost:8080/realms/iotathome` |
 | Admin console | `http://localhost:8080/` (`admin`, password `KC_BOOTSTRAP_ADMIN_PASSWORD`) |
 | Password policy | 12+ chars, 1 digit, 1 upper, 1 special, not-username |
-| Realm roles | `iot-admin`, `iot-operator`, `iot-user`, `iot-guest` |
+| Realm roles | `iot-admin` (may change rules, rooms and scenes), `iot-operator`, `iot-user`, `iot-guest` |
 | Groups | `Administrators`, `Operators`, `Household` |
 | Seeded users | `admin`, `operator`, `user` — all with password `IOT_DEV_PASSWORD` |
 

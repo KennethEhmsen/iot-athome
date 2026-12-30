@@ -16,6 +16,7 @@ pub mod handlers;
 pub mod house;
 pub mod json;
 pub mod rooms;
+pub mod rules;
 pub mod state;
 pub mod stream;
 pub mod tracing_mw;
@@ -25,7 +26,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
 use axum::middleware;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use iot_proto::iot::automation::v1::automation_service_client::AutomationServiceClient;
 use iot_proto::iot::registry::v1::registry_service_client::RegistryServiceClient;
@@ -206,41 +207,56 @@ pub async fn run(cfg: Config) -> Result<()> {
 pub fn router(state: state::AppState) -> Router {
     // REST routes under /api/v1 are gated by Bearer header. Middleware is
     // a no-op when state.verifier is None (allow_anonymous).
-    let rest = Router::new()
-        .route("/api/v1/version", get(handlers::version))
-        .route(
-            "/api/v1/devices",
-            get(handlers::list_devices).post(handlers::upsert_device),
-        )
-        .route(
-            "/api/v1/devices/{id}",
-            get(handlers::get_device).delete(handlers::delete_device),
-        )
-        .route(
-            "/api/v1/devices/{id}/commands",
-            post(commands::send_command),
-        )
+    //
+    // What changes how the house works. Everyone who has signed in may use it
+    // and look at it, but only administrators may change it.
+    let admin = Router::new()
+        .route("/api/v1/devices", post(handlers::upsert_device))
+        .route("/api/v1/devices/{id}", delete(handlers::delete_device))
         .route("/api/v1/devices/{id}/rooms", put(rooms::set_device_rooms))
-        .route("/api/v1/rooms", get(rooms::list).post(rooms::create))
+        .route("/api/v1/rooms", post(rooms::create))
         .route(
             "/api/v1/rooms/{id}",
             put(rooms::update).delete(rooms::delete),
         )
         .route(
             "/api/v1/rooms/{id}/light",
-            get(rooms::get_light)
-                .put(rooms::put_light)
-                .delete(rooms::delete_light),
+            put(rooms::put_light).delete(rooms::delete_light),
         )
-        .route("/api/v1/house", get(house::get))
-        .route("/api/v1/house/mode", put(house::set_mode))
         .route("/api/v1/scenes", post(house::create_scene))
-        .route("/api/v1/house/undo", post(house::undo_scene))
         .route(
             "/api/v1/scenes/{id}",
             put(house::update_scene).delete(house::delete_scene),
         )
+        .route("/api/v1/rules", post(rules::create))
+        .route(
+            "/api/v1/rules/{id}",
+            put(rules::update).delete(rules::delete),
+        )
+        .route("/api/v1/rules/{id}/enabled", put(rules::set_enabled))
+        // Not under `rules/`, where it could be a rule's id.
+        .route("/api/v1/rule-test", post(rules::try_out))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::admin_middleware,
+        ));
+    let rest = Router::new()
+        .route("/api/v1/me", get(handlers::me))
+        .route("/api/v1/version", get(handlers::version))
+        .route("/api/v1/devices", get(handlers::list_devices))
+        .route("/api/v1/devices/{id}", get(handlers::get_device))
+        .route(
+            "/api/v1/devices/{id}/commands",
+            post(commands::send_command),
+        )
+        .route("/api/v1/rooms", get(rooms::list))
+        .route("/api/v1/rooms/{id}/light", get(rooms::get_light))
+        .route("/api/v1/house", get(house::get))
+        .route("/api/v1/house/mode", put(house::set_mode))
+        .route("/api/v1/house/undo", post(house::undo_scene))
         .route("/api/v1/scenes/{id}/start", post(house::start_scene))
+        .route("/api/v1/rules", get(rules::list))
+        .route("/api/v1/rules/{id}/traces", get(rules::traces))
         // M5a W4.1: optional long-term history. Returns 503 with
         // code `history.disabled` when the host wasn't started with
         // IOT_TIMESCALE_URL (no surprise empty 200s).
@@ -248,6 +264,7 @@ pub fn router(state: state::AppState) -> Router {
             "/api/v1/devices/{id}/history",
             get(handlers::get_device_history),
         )
+        .merge(admin)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::bearer_middleware,

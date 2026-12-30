@@ -7,4 +7,7 @@ export const toMinutes = (span: string) =>
     0,
   ) / 60;
 
-export const fromMinutes = (minutes: number) => `${Math.round(minutes * 60)}s`;
+export function fromMinutes(minutes: number): string {
+  if (minutes > 0 && minutes % 60 === 0) return `${minutes / 60}h`;
+  return Number.isInteger(minutes) ? `${minutes}m` : `${Math.round(minutes * 60)}s`;
+}

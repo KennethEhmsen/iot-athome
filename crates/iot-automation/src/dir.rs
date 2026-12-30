@@ -38,6 +38,18 @@ struct File<T> {
     stamp: (Option<SystemTime>, u64),
     /// The last version without errors.
     item: Option<T>,
+    /// What is wrong with the file as it is now.
+    error: Option<String>,
+}
+
+/// A file in a [`Dir`], also one that can't be used.
+#[derive(Debug, Clone)]
+pub struct Entry<T> {
+    /// The item's id. For a file that never worked, its name.
+    pub id: String,
+    /// The version in use.
+    pub item: Option<T>,
+    pub error: Option<String>,
 }
 
 impl<T: Item> Dir<T> {
@@ -81,8 +93,8 @@ impl<T: Item> Dir<T> {
             }
             changed = true;
             let previous = self.files.remove(&path).and_then(|f| f.item);
-            let item = match T::read(&path) {
-                Ok(item) => Some(item),
+            let (item, error) = match T::read(&path) {
+                Ok(item) => (Some(item), None),
                 Err(e) => {
                     tracing::error!(
                         path = %path.display(),
@@ -90,10 +102,10 @@ impl<T: Item> Dir<T> {
                         keeping_previous = previous.is_some(),
                         "invalid file"
                     );
-                    previous
+                    (previous, Some(e.to_string()))
                 }
             };
-            self.files.insert(path, File { stamp, item });
+            self.files.insert(path, File { stamp, item, error });
         }
         let before = self.files.len();
         self.files.retain(|path, _| seen.contains(path));
@@ -115,6 +127,52 @@ impl<T: Item> Dir<T> {
             items.insert(item.id(), item);
         }
         items.into_values().cloned().collect()
+    }
+
+    /// All files, also those that can't be used, sorted by id.
+    #[must_use]
+    pub fn entries(&self) -> Vec<Entry<T>> {
+        let mut entries: Vec<_> = self
+            .files
+            .iter()
+            .map(|(path, file)| Entry {
+                id: file.item.as_ref().map_or_else(
+                    || {
+                        let name = path.file_stem().unwrap_or_default();
+                        name.to_string_lossy().into_owned()
+                    },
+                    |i| i.id().to_owned(),
+                ),
+                item: file.item.clone(),
+                error: file.error.clone(),
+            })
+            .collect();
+        // Stable: of two with the same id, the one in use stays first.
+        entries.sort_by(|a, b| a.id.cmp(&b.id));
+        entries.dedup_by(|b, a| {
+            let same = a.id == b.id;
+            if same {
+                a.error = Some("two files have this id".into());
+            }
+            same
+        });
+        entries
+    }
+
+    /// The text of the file `id` is in. `None` if there isn't one.
+    ///
+    /// # Errors
+    /// The file can't be read.
+    pub fn source(&self, id: &str) -> std::io::Result<Option<String>> {
+        // Not just any path: `id` comes from outside.
+        if !self.entries().iter().any(|e| e.id == id) {
+            return Ok(None);
+        }
+        match std::fs::read_to_string(self.path(id)) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// The file `id` is in, or would be.

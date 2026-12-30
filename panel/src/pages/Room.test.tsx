@@ -19,6 +19,7 @@ vi.mock("../api/rooms", () => ({
   putRoomLight: vi.fn(),
   setDeviceRooms: vi.fn(),
 }));
+vi.mock("../useAdmin", () => ({ useAdmin: () => true }));
 vi.mock("../api/house", () => ({
   getHouse: vi.fn().mockResolvedValue({ mode: "home", scenes: [], undo: null }),
 }));

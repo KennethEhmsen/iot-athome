@@ -31,8 +31,9 @@ use iot_plugin_host::mqtt::{MqttBroker, MqttBrokerConfig, MqttRouter};
 use iot_plugin_host::{build_engine, supervisor, HostBindings};
 use iot_proto::iot::automation::v1::automation_service_server::AutomationService as _;
 use iot_proto::iot::automation::v1::{
-    GetHouseRequest, ListRoomLightsRequest, PutRoomLightRequest, SaveSceneRequest,
-    StartSceneRequest, UndoSceneRequest,
+    DeleteRuleRequest, GetHouseRequest, ListRoomLightsRequest, ListRuleTracesRequest,
+    ListRulesRequest, PutRoomLightRequest, RuleSource, SaveRuleRequest, SaveSceneRequest,
+    SetRuleEnabledRequest, StartSceneRequest, UndoSceneRequest,
 };
 use iot_proto::iot::device::v1::EntityState;
 use prost::Message as _;
@@ -553,4 +554,108 @@ async fn a_scene_starts_from_the_panel_by_voice_and_from_a_rule() {
     wait_for_switch(states, false).await;
     report_motion(bus, true).await;
     wait_for_switch(states, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_from_the_panel_works_and_two_editors_do_not_overwrite_each_other() {
+    if !container_runtime() {
+        return;
+    }
+    let mut house = start_house().await;
+    let (bus, states) = (&house.bus, &mut house.states);
+    bus.ensure_device_state_stream().await.unwrap();
+    report_motion(bus, false).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("broken.yaml"), "id: [").unwrap();
+    let (api, tasks) = Api::new();
+    let engine = Engine::from_dir(RuleDir::new(dir.path()), bus.clone()).with_api(tasks);
+    tokio::spawn(engine.run());
+
+    // As the form sends it.
+    let mut form = serde_json::json!({
+        "name": "Hall light",
+        "inputs": { "motion": "device.zigbee2mqtt.hall-motion.occupancy.state" },
+        "triggers": [{ "state": "motion", "to": true }],
+        "actions": [{ "light": { "target": "zigbee2mqtt/kitchen-bulb", "on": true } }],
+    });
+    let save = |id: &str, version: &str, form: &serde_json::Value| {
+        api.save_rule(tonic::Request::new(SaveRuleRequest {
+            id: id.into(),
+            version: version.into(),
+            source: Some(RuleSource {
+                config_json: form.to_string(),
+                ..Default::default()
+            }),
+            requested_by: "test".into(),
+        }))
+    };
+    let first = save("", "", &form)
+        .await
+        .unwrap()
+        .into_inner()
+        .rule
+        .unwrap();
+    assert_eq!(first.id, "hall-light");
+    report_motion(bus, true).await;
+    wait_for_switch(states, true).await;
+
+    // Two people opened the same version.
+    form["actions"][0]["light"]["on"] = false.into();
+    let second = save("hall-light", &first.version, &form).await.unwrap();
+    let second = second.into_inner().rule.unwrap();
+    let late = save("hall-light", &first.version, &form).await.unwrap_err();
+    assert_eq!(late.code(), tonic::Code::Aborted);
+    let outside = save("../hall-light", &first.version, &form).await;
+    assert_eq!(outside.unwrap_err().code(), tonic::Code::NotFound);
+    report_motion(bus, false).await;
+    report_motion(bus, true).await;
+    wait_for_switch(states, false).await;
+
+    let off = api
+        .set_rule_enabled(tonic::Request::new(SetRuleEnabledRequest {
+            id: "hall-light".into(),
+            enabled: false,
+            requested_by: "test".into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner()
+        .rule
+        .unwrap();
+    assert_ne!(off.version, second.version);
+    let rules = api
+        .list_rules(tonic::Request::new(ListRulesRequest {}))
+        .await
+        .unwrap()
+        .into_inner()
+        .rules;
+    let ids: Vec<_> = rules
+        .iter()
+        .map(|r| (r.id.as_str(), r.error.is_empty()))
+        .collect();
+    assert_eq!(ids, [("broken", false), ("hall-light", true)]);
+    assert!(rules[1].yaml.contains("enabled: false"));
+    assert!(rules[1].status_json.contains("\"outcome\":\"ran\""));
+
+    let traces = api
+        .list_rule_traces(tonic::Request::new(ListRuleTracesRequest {
+            id: "hall-light".into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    let traces: serde_json::Value = serde_json::from_str(&traces.traces_json).unwrap();
+    assert_eq!(traces.as_array().unwrap().len(), 2);
+    assert_eq!(traces[0]["detail"]["inputs"]["motion"], true);
+
+    let deleted = api
+        .delete_rule(tonic::Request::new(DeleteRuleRequest {
+            id: "broken".into(),
+            requested_by: "test".into(),
+        }))
+        .await
+        .unwrap();
+    assert!(deleted.into_inner().deleted);
+    assert!(!dir.path().join("broken.yaml").exists());
 }

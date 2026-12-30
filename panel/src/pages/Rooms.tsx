@@ -6,9 +6,11 @@ import { card } from "../components/styles";
 import { Icon } from "../icons/Icon";
 import type { IconName } from "../icons/names";
 import { errorText, useLiveDevices } from "../live";
+import { useAdmin } from "../useAdmin";
 
 export default function Rooms() {
   const { devices, valuesOf } = useLiveDevices();
+  const admin = useAdmin();
   const [rooms, setRooms] = useState<Room[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const navigate = useNavigate();
@@ -31,7 +33,7 @@ export default function Rooms() {
       {!error && !rooms && <p className="text-white/60">Loading&hellip;</p>}
       {rooms?.length === 0 && (
         <p className="text-white/60">
-          No rooms yet. Add one below, then choose which devices are in it.
+          No rooms yet.{admin && " Add one below, then choose which devices are in it."}
         </p>
       )}
       <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -57,16 +59,18 @@ export default function Rooms() {
           );
         })}
       </ul>
-      <div className={card}>
-        <h3 className="mb-3 text-lg font-medium">Add a room</h3>
-        <RoomForm
-          submit="Add room"
-          onSubmit={async (name, icon) => {
-            const room = await createRoom(name, icon);
-            navigate(`/rooms/${room.id}`);
-          }}
-        />
-      </div>
+      {admin && (
+        <div className={card}>
+          <h3 className="mb-3 text-lg font-medium">Add a room</h3>
+          <RoomForm
+            submit="Add room"
+            onSubmit={async (name, icon) => {
+              const room = await createRoom(name, icon);
+              navigate(`/rooms/${room.id}`);
+            }}
+          />
+        </div>
+      )}
     </section>
   );
 }

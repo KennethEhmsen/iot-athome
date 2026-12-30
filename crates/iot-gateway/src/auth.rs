@@ -209,6 +209,54 @@ pub struct Claims {
     pub preferred_username: Option<String>,
     #[serde(default)]
     pub email: Option<String>,
+    /// Keycloak's own claim.
+    #[serde(default)]
+    pub realm_access: RealmAccess,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RealmAccess {
+    #[serde(default)]
+    pub roles: Vec<String>,
+}
+
+/// The realm role that may change how the house works.
+const ADMIN_ROLE: &str = "iot-admin";
+
+impl Claims {
+    #[must_use]
+    pub fn is_admin(&self) -> bool {
+        self.realm_access.roles.iter().any(|r| r == ADMIN_ROLE)
+    }
+}
+
+/// May whoever asks change how the house works? Without a login, everyone may.
+#[must_use]
+pub fn is_admin(claims: Option<&Claims>, state: &crate::state::AppState) -> bool {
+    // Not just "no claims": a route that forgets the login must stay closed.
+    claims.map_or_else(|| state.verifier.is_none(), Claims::is_admin)
+}
+
+/// Axum middleware for routes that only an administrator may use. Goes inside
+/// [`bearer_middleware`].
+///
+/// # Errors
+/// `403` for anyone else.
+pub async fn admin_middleware(
+    State(state): State<crate::state::AppState>,
+    req: Request<Body>,
+    next: Next,
+) -> Result<Response, (StatusCode, axum::Json<crate::handlers::ApiError>)> {
+    if is_admin(req.extensions().get(), &state) {
+        return Ok(next.run(req).await);
+    }
+    Err((
+        StatusCode::FORBIDDEN,
+        axum::Json(crate::handlers::ApiError {
+            code: "gateway.admin_only".into(),
+            message: "only an administrator can change this".into(),
+        }),
+    ))
 }
 
 /// Axum middleware: validate Bearer token on every request. Handlers can

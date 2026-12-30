@@ -5,11 +5,14 @@
 
 use iot_proto::iot::automation::v1::automation_service_server::AutomationService;
 use iot_proto::iot::automation::v1::{
-    DeleteRoomLightRequest, DeleteRoomLightResponse, DeleteSceneRequest, DeleteSceneResponse,
-    GetHouseRequest, GetHouseResponse, House, ListRoomLightsRequest, ListRoomLightsResponse,
-    PutRoomLightRequest, PutRoomLightResponse, RoomLight, SaveSceneRequest, SaveSceneResponse,
-    Scene as SceneProto, SetHouseModeRequest, SetHouseModeResponse, StartSceneRequest,
-    StartSceneResponse, UndoSceneRequest, UndoSceneResponse,
+    DeleteRoomLightRequest, DeleteRoomLightResponse, DeleteRuleRequest, DeleteRuleResponse,
+    DeleteSceneRequest, DeleteSceneResponse, GetHouseRequest, GetHouseResponse, House,
+    ListRoomLightsRequest, ListRoomLightsResponse, ListRuleTracesRequest, ListRuleTracesResponse,
+    ListRulesRequest, ListRulesResponse, PutRoomLightRequest, PutRoomLightResponse, RoomLight,
+    Rule as RuleProto, RuleSource, SaveRuleRequest, SaveRuleResponse, SaveSceneRequest,
+    SaveSceneResponse, Scene as SceneProto, SetHouseModeRequest, SetHouseModeResponse,
+    SetRuleEnabledRequest, SetRuleEnabledResponse, StartSceneRequest, StartSceneResponse,
+    TryRuleRequest, TryRuleResponse, UndoSceneRequest, UndoSceneResponse,
 };
 use tokio::sync::{mpsc, oneshot};
 use tonic::{Request, Response, Status};
@@ -17,6 +20,7 @@ use tonic::{Request, Response, Status};
 use crate::dir::valid_id;
 use crate::room_light;
 use crate::scene::{HouseMode, Scene};
+use crate::store::Trace;
 
 type Reply<T> = oneshot::Sender<Result<T, Status>>;
 
@@ -31,6 +35,57 @@ pub enum Task {
     SaveScene(Box<SaveScene>, Reply<SceneProto>),
     /// The id, and who asked.
     DeleteScene(String, String, Reply<bool>),
+    Rules(RuleTask),
+}
+
+#[derive(Debug)]
+pub enum RuleTask {
+    List(Reply<Vec<RuleProto>>),
+    Save(Box<SaveRule>, Reply<SaveRuleResponse>),
+    Enable {
+        id: String,
+        enabled: bool,
+        by: String,
+        reply: Reply<RuleProto>,
+    },
+    /// The id, and who asked.
+    Delete(String, String, Reply<bool>),
+    Try(Source, Reply<TryRuleResponse>),
+    Traces(String, Reply<Vec<Trace>>),
+}
+
+/// A rule as someone wrote it. Not checked.
+#[derive(Debug)]
+pub enum Source {
+    Yaml(String),
+    /// See [`crate::rule_file`].
+    Form(serde_json::Value),
+}
+
+#[derive(Debug)]
+pub struct SaveRule {
+    /// `None` for a new rule.
+    pub id: Option<String>,
+    pub source: Source,
+    /// The version that was edited.
+    pub version: String,
+    pub by: String,
+}
+
+/// A long rule is 2 KB.
+const MAX_RULE_BYTES: usize = 64 * 1024;
+
+fn read_source(source: Option<RuleSource>) -> Result<Source, Status> {
+    let RuleSource { yaml, config_json } = source.unwrap_or_default();
+    if yaml.len().max(config_json.len()) > MAX_RULE_BYTES {
+        return Err(Status::invalid_argument("the rule is too long"));
+    }
+    if config_json.is_empty() {
+        return Ok(Source::Yaml(yaml));
+    }
+    serde_json::from_str(&config_json)
+        .map(|fields: serde_json::Map<_, _>| Source::Form(fields.into()))
+        .map_err(|e| Status::invalid_argument(e.to_string()))
 }
 
 /// These all answer with how the house is afterwards.
@@ -185,5 +240,80 @@ impl AutomationService for Api {
             .ask(|reply| Task::DeleteScene(id, requested_by, reply))
             .await?;
         Ok(Response::new(DeleteSceneResponse { deleted }))
+    }
+
+    async fn list_rules(
+        &self,
+        _request: Request<ListRulesRequest>,
+    ) -> Result<Response<ListRulesResponse>, Status> {
+        let rules = self.ask(|reply| Task::Rules(RuleTask::List(reply))).await?;
+        Ok(Response::new(ListRulesResponse { rules }))
+    }
+
+    async fn save_rule(
+        &self,
+        request: Request<SaveRuleRequest>,
+    ) -> Result<Response<SaveRuleResponse>, Status> {
+        let request = request.into_inner();
+        let save = SaveRule {
+            id: Some(request.id).filter(|id| !id.is_empty()),
+            source: read_source(request.source)?,
+            version: request.version,
+            by: request.requested_by,
+        };
+        self.ask(|reply| Task::Rules(RuleTask::Save(Box::new(save), reply)))
+            .await
+            .map(Response::new)
+    }
+
+    async fn set_rule_enabled(
+        &self,
+        request: Request<SetRuleEnabledRequest>,
+    ) -> Result<Response<SetRuleEnabledResponse>, Status> {
+        let request = request.into_inner();
+        let task = |reply| {
+            Task::Rules(RuleTask::Enable {
+                id: request.id,
+                enabled: request.enabled,
+                by: request.requested_by,
+                reply,
+            })
+        };
+        let rule = Some(self.ask(task).await?);
+        Ok(Response::new(SetRuleEnabledResponse { rule }))
+    }
+
+    async fn delete_rule(
+        &self,
+        request: Request<DeleteRuleRequest>,
+    ) -> Result<Response<DeleteRuleResponse>, Status> {
+        let DeleteRuleRequest { id, requested_by } = request.into_inner();
+        let deleted = self
+            .ask(|reply| Task::Rules(RuleTask::Delete(id, requested_by, reply)))
+            .await?;
+        Ok(Response::new(DeleteRuleResponse { deleted }))
+    }
+
+    async fn try_rule(
+        &self,
+        request: Request<TryRuleRequest>,
+    ) -> Result<Response<TryRuleResponse>, Status> {
+        let source = read_source(request.into_inner().source)?;
+        self.ask(|reply| Task::Rules(RuleTask::Try(source, reply)))
+            .await
+            .map(Response::new)
+    }
+
+    async fn list_rule_traces(
+        &self,
+        request: Request<ListRuleTracesRequest>,
+    ) -> Result<Response<ListRuleTracesResponse>, Status> {
+        let id = request.into_inner().id;
+        let traces = self
+            .ask(|reply| Task::Rules(RuleTask::Traces(id, reply)))
+            .await?;
+        Ok(Response::new(ListRuleTracesResponse {
+            traces_json: serde_json::json!(traces).to_string(),
+        }))
     }
 }

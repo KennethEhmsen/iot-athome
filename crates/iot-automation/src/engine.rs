@@ -28,6 +28,7 @@ use crate::core::{Actuator, Core};
 use crate::dir::Dir;
 use crate::room_light;
 use crate::rule::{Rule, RuleDir};
+use crate::rule_edit;
 use crate::scene::{self, Scene};
 use crate::store::Store;
 use crate::time::Location;
@@ -36,16 +37,10 @@ use crate::time::Location;
 /// stream and may still be starting.
 const RESTORE_ATTEMPTS: u32 = 5;
 
-/// Where the engine's rules come from.
-#[derive(Debug)]
-enum Source {
-    Fixed(Vec<Rule>),
-    Dir(RuleDir),
-}
-
 /// What the panel can change. Each is `None` if this engine doesn't do that.
 #[derive(Debug, Default)]
 struct Dirs {
+    rules: Option<RuleDir>,
     rooms: Option<Dir<room_light::Config>>,
     scenes: Option<Dir<Scene>>,
 }
@@ -53,7 +48,8 @@ struct Dirs {
 /// A configured engine; [`Engine::run`] starts it.
 #[derive(Debug)]
 pub struct Engine {
-    source: Source,
+    /// Used if there is no rules directory.
+    fixed: Vec<Rule>,
     dirs: Dirs,
     tasks: Option<mpsc::Receiver<Task>>,
     bus: Bus,
@@ -82,7 +78,7 @@ impl Engine {
     #[must_use]
     pub fn new(rules: Vec<Rule>, bus: Bus) -> Self {
         Self {
-            source: Source::Fixed(rules),
+            fixed: rules,
             dirs: Dirs::default(),
             tasks: None,
             bus,
@@ -96,10 +92,9 @@ impl Engine {
     /// Take rules from `dir`, and follow changes to it.
     #[must_use]
     pub fn from_dir(dir: RuleDir, bus: Bus) -> Self {
-        Self {
-            source: Source::Dir(dir),
-            ..Self::new(Vec::new(), bus)
-        }
+        let mut engine = Self::new(Vec::new(), bus);
+        engine.dirs.rules = Some(dir);
+        engine
     }
 
     #[must_use]
@@ -157,7 +152,7 @@ impl Engine {
     /// Later errors are logged, and the engine keeps running.
     pub async fn run(self) -> Result<()> {
         let Self {
-            mut source,
+            fixed,
             mut dirs,
             mut tasks,
             bus,
@@ -192,9 +187,9 @@ impl Engine {
         for (subject, payload) in last_known(&bus).await {
             core.restore(&subject, decode_payload(&payload), clock());
         }
-        let rules = match &mut source {
-            Source::Fixed(rules) => std::mem::take(rules),
-            Source::Dir(dir) => dir.poll().context("read rules")?.unwrap_or_default(),
+        let rules = match &mut dirs.rules {
+            None => fixed,
+            Some(dir) => dir.poll().context("read rules")?.unwrap_or_default(),
         };
         core.set_rules(rules, clock())
             .await
@@ -243,15 +238,9 @@ impl Engine {
                             warn!(error = %format!("{e:#}"), "could not change room lights");
                         }
                     }
-                    if let Source::Dir(dir) = &mut source {
-                        match dir.poll() {
-                            Ok(Some(rules)) => {
-                                if let Err(e) = core.set_rules(rules, clock()).await {
-                                    warn!(error = %e, "could not change rules");
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(e) => warn!(error = %e, "can't read the rules directory"),
+                    if let Some(dir) = &mut dirs.rules {
+                        if let Err(e) = reload_rules(dir, &mut core, clock()).await {
+                            warn!(error = %format!("{e:#}"), "could not change rules");
                         }
                     }
                     core.tick(clock()).await;
@@ -277,6 +266,17 @@ async fn reload_rooms(
 ) -> Result<()> {
     if let Some(configs) = dir.poll().context("read the room lights directory")? {
         core.set_rooms(configs, now).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn reload_rules(
+    dir: &mut RuleDir,
+    core: &mut Core<Bus, Local>,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    if let Some(rules) = dir.poll().context("read the rules directory")? {
+        core.set_rules(rules, now).await?;
     }
     Ok(())
 }
@@ -336,6 +336,10 @@ async fn do_task(task: Task, dirs: &mut Dirs, core: &mut Core<Bus, Local>, now: 
             let Some(dir) = &mut dirs.scenes else { return };
             let _ = reply.send(save_scene(*save, dir, core).await);
         }
+        Task::Rules(task) => {
+            let Some(dir) = &mut dirs.rules else { return };
+            rule_edit::do_task(task, dir, core, now).await;
+        }
         Task::DeleteScene(id, by, reply) => {
             let Some(dir) = &mut dirs.scenes else { return };
             let result = async {
@@ -354,7 +358,7 @@ async fn do_task(task: Task, dirs: &mut Dirs, core: &mut Core<Bus, Local>, now: 
 
 /// For `map_err`.
 #[allow(clippy::needless_pass_by_value)]
-fn failed(e: anyhow::Error) -> Status {
+pub(crate) fn failed(e: anyhow::Error) -> Status {
     let e = format!("{e:#}");
     warn!(error = e, "could not do what the panel asked");
     Status::internal(e)

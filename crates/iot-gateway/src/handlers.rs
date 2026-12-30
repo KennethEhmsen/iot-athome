@@ -44,6 +44,23 @@ pub struct ApiError {
     pub message: String,
 }
 
+#[derive(Debug, Serialize)]
+pub struct MeResponse {
+    /// May change rules, scenes and rooms.
+    pub admin: bool,
+}
+
+/// What the panel may offer whoever has signed in.
+pub async fn me(
+    State(state): State<AppState>,
+    claims: Option<axum::Extension<crate::auth::Claims>>,
+) -> Json<MeResponse> {
+    let claims = claims.as_ref().map(|axum::Extension(c)| c);
+    Json(MeResponse {
+        admin: crate::auth::is_admin(claims, &state),
+    })
+}
+
 #[derive(Debug, Deserialize, Default)]
 pub struct ListQuery {
     #[serde(default)]
@@ -365,7 +382,9 @@ pub(crate) fn service_to_api(
         tonic::Code::InvalidArgument => StatusCode::BAD_REQUEST,
         tonic::Code::PermissionDenied => StatusCode::FORBIDDEN,
         tonic::Code::Unauthenticated => StatusCode::UNAUTHORIZED,
-        tonic::Code::FailedPrecondition => StatusCode::CONFLICT,
+        tonic::Code::FailedPrecondition | tonic::Code::Aborted | tonic::Code::AlreadyExists => {
+            StatusCode::CONFLICT
+        }
         _ => StatusCode::BAD_GATEWAY,
     };
     let code = format!(

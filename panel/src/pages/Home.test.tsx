@@ -16,6 +16,7 @@ import Home from "./Home";
 
 vi.mock("../api/devices", () => ({ listDevices: vi.fn(), sendSwitchCommand: vi.fn() }));
 vi.mock("../api/rooms", () => ({ listRooms: vi.fn() }));
+vi.mock("../useAdmin", () => ({ useAdmin: () => true }));
 vi.mock("../api/house", () => ({
   getHouse: vi.fn(),
   saveScene: vi.fn(),

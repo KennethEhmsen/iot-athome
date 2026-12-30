@@ -18,12 +18,14 @@ import { Icon } from "../icons/Icon";
 import type { IconName } from "../icons/names";
 import { lampsIn } from "../lamps";
 import { deviceName, errorText, useLiveDevices } from "../live";
+import { useAdmin } from "../useAdmin";
 import { useHouse } from "../useHouse";
 
 export default function Room() {
   const { id = "" } = useParams<{ id: string }>();
   const { devices, valuesOf, replaceDevice, loading, status } = useLiveDevices();
   const { house, error: houseError, refresh, act } = useHouse();
+  const admin = useAdmin();
   const [room, setRoom] = useState<RoomInfo | null | undefined>();
   const [error, setError] = useState<string | null>(null);
 
@@ -69,14 +71,14 @@ export default function Room() {
         <SceneButtons scenes={scenes} undo={house?.undo ?? null} lamps={lamps} act={act} />
       )}
       {!loading && inRoom.length === 0 && (
-        <p className="text-white/60">No devices here yet. Choose them below.</p>
+        <p className="text-white/60">No devices here yet.{admin && " Choose them below."}</p>
       )}
       <ul className="space-y-2">
         {inRoom.map((d) => (
           <DeviceRow key={d.id} device={d} values={valuesOf(d)} online={status === "open"} />
         ))}
       </ul>
-      {house && (
+      {admin && house && (
         <SceneSettings
           key={`scenes-${id}`}
           roomId={id}
@@ -85,9 +87,13 @@ export default function Room() {
           onChange={() => void refresh()}
         />
       )}
-      <RoomLight key={id} roomId={id} devices={devices} valuesOf={valuesOf} />
-      <DevicePicker roomId={id} devices={devices} onChange={replaceDevice} />
-      <RoomSettings room={room} onChange={setRoom} />
+      <RoomLight key={id} admin={admin} roomId={id} devices={devices} valuesOf={valuesOf} />
+      {admin && (
+        <>
+          <DevicePicker roomId={id} devices={devices} onChange={replaceDevice} />
+          <RoomSettings room={room} onChange={setRoom} />
+        </>
+      )}
     </section>
   );
 }
