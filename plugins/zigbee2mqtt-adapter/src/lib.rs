@@ -97,16 +97,15 @@ impl Guest for Component {
     fn on_message(subject: String, _iot_type: String, payload: Payload) -> Result<(), PluginError> {
         let (device, entity) = command::parse_subject(&subject)
             .ok_or_else(|| rejected("expected cmd.zigbee2mqtt.<device>.<entity>".to_owned()))?;
-        let action = command::parse_action(&payload).map_err(rejected)?;
-        let body = command::set_body(entity, &action)
-            .ok_or_else(|| rejected(format!("`{action}` on `{entity}` is not supported")))?;
+        let (action, value) = command::parse_payload(&payload).map_err(rejected)?;
+        let body = command::set_body(entity, &action, &value).map_err(rejected)?;
 
         let topic = format!("zigbee2mqtt/{}/set", friendly_name(device));
-        mqtt::publish(&topic, &body.as_bytes().to_vec(), false)?;
+        mqtt::publish(&topic, &body.to_string().into_bytes(), false)?;
         log::emit(
             log::Level::Info,
             "zigbee2mqtt-adapter",
-            &format!("{subject}: {action} -> {topic}"),
+            &format!("{subject}: {action} -> {topic} {body}"),
         );
         Ok(())
     }

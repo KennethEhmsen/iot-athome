@@ -1,81 +1,61 @@
-# weather-poller — net.http capability demo
+# Weather
 
-Demo plugin exercising the ABI 1.4.0 `net.http` host capability
-against Open-Meteo's free public weather API. Scaffold-only at
-post-v0.5.0-m5a — full poller + translator land in a follow-up
-commit.
+Publishes the current weather for one location from [Open-Meteo](https://open-meteo.com/), which needs no account or key. The host wakes the plugin when it starts and then every 10 minutes.
 
-## Why this exists
+| Subject | Unit |
+|---|---|
+| `device.weather.<name>.temperature.state` | °C |
+| `device.weather.<name>.humidity.state` | % |
+| `device.weather.<name>.pressure.state` | hPa, at sea level |
+| `device.weather.<name>.wind_speed.state` | m/s |
+| `device.weather.<name>.precipitation.state` | mm in the last 15 minutes |
+| `device.weather.<name>.cloud_cover.state` | % |
 
-The `net.outbound` plugin host capability landed in ABI 1.4.0 as
-the architectural unblock for an entire class of integrations:
+`at` is the time the values apply to, not the time they were fetched.
 
-- Weather APIs (OpenWeather, MET.no, Open-Meteo, AccuWeather)
-- Dynamic energy tariffs (Tibber, Octopus Agile, Nord Pool)
-- Calendar feeds (CalDAV, Google Calendar)
-- Notification sinks (ntfy.sh, Pushover, Telegram, Slack webhooks)
-- HTTP-shaped device APIs (Shelly local, Tasmota REST, ESPHome native)
+## Set the location
 
-This crate is the canonical reference shape for those plugins. It
-shows:
+The plugin does nothing until it has a location. In the dev loop, put this in `var/dev.env`, which git ignores, and restart with `bash tools/run-dev.sh`:
 
-1. How to declare URL prefixes in the manifest's
-   `capabilities.net.outbound` array.
-2. How to build an `HttpRequest` + call `net::http(req)`.
-3. How the host's URL-prefix check enforces the manifest allow-list
-   with the dotted-suffix boundary safety property
-   (`api.open-meteo.com` does NOT authorise `api.open-meteo.com.evil`).
-4. How transport vs. HTTP-level errors surface differently
-   (transport → `Err(plugin-error{code: net.transport})`,
-   HTTP → `Ok(http-response{status: 4xx/5xx})`).
-
-## Build
-
-```sh
-cd plugins/weather-poller
-cargo build --release   # produces target/wasm32-wasip2/release/weather_poller.wasm
+```bash
+IOT_PLUGIN_CONFIG='{weather-poller={latitude=55.68,longitude=12.57}}'
 ```
 
-## Install
+Or in `/etc/iotathome/local.toml`:
 
-```sh
-iotctl plugin install plugins/weather-poller --allow-unsigned
+```toml
+[plugin_config.weather-poller]
+latitude = 55.68
+longitude = 12.57
 ```
 
-On `init()` the plugin fetches Berlin's current temperature from
-Open-Meteo and logs the response status + body length. Verify in
-the plugin host's logs:
+| Setting | |
+|---|---|
+| `latitude`, `longitude` | Required. Decimal degrees with a point. Two decimals are within about a kilometre, and they are sent to Open-Meteo. |
+| `name` | The device's name on the bus and in the panel. Default `home`. |
+| `api_url` | For your own Open-Meteo server. Must also be allowed in the manifest's `net.outbound`. |
 
+## Build and install
+
+```bash
+(cd plugins/weather-poller && cargo build --release)
+cp plugins/weather-poller/target/wasm32-wasip2/release/weather_poller.wasm \
+   plugins/weather-poller/plugin.wasm
+./target/release/iotctl plugin install plugins/weather-poller \
+   --plugin-dir var/plugins --allow-unsigned --force
 ```
-INFO weather-poller: init (scaffold)
-INFO weather-poller: open-meteo ok: status=200 bytes=178
-```
 
-If the host is offline (no internet), expect:
+`var/iot-plugin-host.log` shows `published 6 values` when it works. Otherwise it shows a warning with one of these codes, and the plugin tries again at the next tick:
 
-```
-WARN weather-poller: open-meteo failed: net.transport: error sending request: ...
-```
+| Code | Meaning |
+|---|---|
+| `weather.config_invalid` | A setting is missing or wrong. The message names it. |
+| `net.transport` | No answer from Open-Meteo: network, DNS or timeout. |
+| `weather.http_status` | Open-Meteo refused the request. |
+| `weather.bad_response` | The answer wasn't weather. |
 
-## Roadmap
+Tests: `cargo test --target x86_64-unknown-linux-gnu` here (use your own host's target), and `cargo test -p iot-plugin-host --test weather` for the whole path.
 
-The full poller arc:
+## Terms
 
-1. Schema additions for `plugin_config` (manifest-time location +
-   metrics), once the schema review settles.
-2. Tokio-spawn-equivalent timer mechanism in the host (deferred
-   to the SDK's 1.5 milestone — wasi:clocks/wall-clock + a host
-   `runtime::tick` export).
-3. Translator turning the Open-Meteo JSON envelope into canonical
-   `device.weather.<location>.{temperature_c,humidity,wind_speed,…}.state`
-   EntityState publishes.
-4. Multi-provider abstraction so MET.no / OpenWeather / AccuWeather
-   plug in via the same surface.
-
-This crate ships through step 1 today (manifest scaffold + capability
-verification). Steps 2-4 are independent commits whenever the SDK
-gains the timer primitive.
-
-## License
-
-Apache-2.0 OR MIT.
+Open-Meteo's free API is for non-commercial use, and its data is [CC BY 4.0](https://open-meteo.com/en/licence): credit Open-Meteo where you show it to others.

@@ -3,7 +3,13 @@
 @tailwind utilities;
 
 :root {
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family:
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
   line-height: 1.5;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -16,5 +22,39 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * { animation: none !important; transition: none !important; }
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* The gradient behind it is the scale, so the browser's own track is hidden. */
+.light-slider {
+  appearance: none;
+  height: 0.75rem;
+  border: 1px solid rgb(255 255 255 / 0.4);
+  border-radius: 9999px;
+  cursor: pointer;
+  outline-offset: 0.625rem;
+}
+.light-slider:disabled {
+  cursor: not-allowed;
+}
+.light-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 3px solid #0f172a;
+  border-radius: 9999px;
+  background: #fff;
+  box-shadow: 0 0 0 1px #fff;
+}
+.light-slider::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 3px solid #0f172a;
+  border-radius: 9999px;
+  background: #fff;
+  box-shadow: 0 0 0 1px #fff;
 }

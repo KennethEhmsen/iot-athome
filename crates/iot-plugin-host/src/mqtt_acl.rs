@@ -120,6 +120,7 @@ mod tests {
                 ..Default::default()
             },
             resources: Resources::default(),
+            schedule: None,
             signatures: Vec::new(),
         }
     }

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { listDevices, type Device } from "../api/devices";
+import { listDevices, type Color, type Device } from "../api/devices";
 import { openStream, parseSubject, type StreamStatus } from "../api/stream";
+import { LightControls } from "../components/LightControls";
 import { SwitchToggle } from "../components/SwitchToggle";
 import { Icon } from "../icons/Icon";
 import { deviceIcon, entityIcon } from "../icons/entityIcon";
@@ -22,6 +23,13 @@ const liveKey = (plugin: string, deviceToken: string) => `${plugin}/${deviceToke
  */
 function liveValues(live: LiveMap, d: Device) {
   return live[liveKey(d.integration, d.external_id)] ?? live[liveKey(d.integration, d.id)];
+}
+
+function asColor(value: unknown): Color | undefined {
+  const c = value as Partial<Color> | null | undefined;
+  return typeof c?.hue === "number" && typeof c.saturation === "number"
+    ? { hue: c.hue, saturation: c.saturation }
+    : undefined;
 }
 
 export default function Devices() {
@@ -127,8 +135,17 @@ function DeviceRow({
   const name = device.label || device.model || device.id;
   const switchValue = values?.switch?.value;
   const hasSwitch = typeof switchValue === "boolean";
+  const brightnessValue = values?.brightness?.value;
+  // Without a switch it isn't a light, and nothing says whether it's on.
+  const brightness = hasSwitch && typeof brightnessValue === "number" ? brightnessValue : undefined;
+  const color = hasSwitch ? asColor(values?.color?.value) : undefined;
+  const controlled = new Set([
+    hasSwitch && "switch",
+    brightness !== undefined && "brightness",
+    color && "color",
+  ]);
   const entries = Object.entries(values ?? {})
-    .filter(([key]) => !(hasSwitch && key === "switch"))
+    .filter(([key]) => !controlled.has(key))
     .sort(([a], [b]) => a.localeCompare(b));
   return (
     <li className="rounded-lg bg-white/5 border border-white/10 p-3 space-y-2">
@@ -152,6 +169,16 @@ function DeviceRow({
           <SwitchToggle deviceId={device.id} name={name} on={switchValue} disabled={!online} />
         )}
       </div>
+      {(brightness !== undefined || color) && (
+        <LightControls
+          deviceId={device.id}
+          name={name}
+          brightness={brightness}
+          color={color}
+          // Bulbs ignore a colour sent while they are off.
+          disabled={!online || !switchValue}
+        />
+      )}
       {entries.length > 0 && (
         <ul className="flex flex-wrap gap-2 pt-1">
           {entries.map(([key, v]) => {
@@ -165,7 +192,7 @@ function DeviceRow({
                 {icon && <Icon name={icon} className="h-4 w-4" />}
                 <span>
                   <span className="text-emerald-400">{key}</span>
-                  <span className="text-white/70">: {String(v.value)}</span>
+                  <span className="text-white/70">: {formatValue(v.value)}</span>
                 </span>
               </li>
             );
@@ -187,6 +214,9 @@ function DeviceRow({
     </li>
   );
 }
+
+const formatValue = (v: unknown) =>
+  typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
 
 function StatusBadge({ status }: { status: StreamStatus }) {
   const classes: Record<StreamStatus, string> = {

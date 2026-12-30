@@ -186,6 +186,11 @@ interface runtime {
     /// Called on every incoming bus message matching the plugin's
     /// `capabilities.bus.subscribe` patterns. 1.1+ will add a stream
     /// variant; for 1.0 the host calls once per message.
+    ///
+    /// A plugin whose manifest has a `schedule` also gets this call with
+    /// subject `host.timer` and an empty payload, right after `init` and
+    /// then every `interval_seconds`. Reusing the export instead of adding
+    /// one keeps already-built 1.x plugins loadable.
     on-message: func(
         subject: string,
         iot-type: string,

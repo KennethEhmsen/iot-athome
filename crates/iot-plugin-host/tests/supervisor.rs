@@ -91,7 +91,13 @@ async fn plugin_task_cleanly_shuts_down_on_command() {
         .expect("load demo-echo");
     assert_eq!(manifest.id, "demo-echo");
 
-    let handle = spawn_plugin_task(manifest.id.clone(), store, plugin, DEFAULT_FUEL_PER_CALL);
+    let handle = spawn_plugin_task(
+        manifest.id.clone(),
+        store,
+        plugin,
+        DEFAULT_FUEL_PER_CALL,
+        None,
+    );
 
     // Send Shutdown. The task's init() runs before the loop polls, so
     // shutdown actually arrives after init completes. That's fine —
