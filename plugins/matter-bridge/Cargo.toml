@@ -2,7 +2,7 @@
 name = "matter-bridge"
 version = "0.0.0-scaffold"
 edition = "2021"
-description = "IoT-AtHome — WASM plugin that bridges Matter (CSA) controller events into canonical EntityState bus messages. Scaffold; translator lands in Phase 3 of MATTER-PLAN."
+description = "IoT-AtHome — WASM plugin that bridges Matter (CSA) controller events into canonical EntityState bus messages. Scaffold; translator is step C of MATTER-PLAN."
 publish = false
 
 [lib]
@@ -13,11 +13,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 iot-plugin-sdk-rust = { path = "../../crates/iot-plugin-sdk-rust" }
-# iot-proto-core for canonical iot.device.v1.EntityState. Phase 3
-# uses this; Phase 2 scaffold doesn't construct payloads yet.
+# iot-proto-core for canonical iot.device.v1.EntityState. The
+# translator uses this; the scaffold doesn't construct payloads yet.
 iot-proto-core = { path = "../../crates/iot-proto-core" }
 
-# Phase 3 deps (kept here to flag the intent; the scaffold doesn't
+# Translator deps (kept here to flag the intent; the scaffold doesn't
 # use them, but it's clearer to land them with the crate than chase
 # them down in three commits).
 prost = { version = "0.13", default-features = false, features = ["derive"] }

@@ -10,7 +10,7 @@ A protocol-agnostic, ML-enhanced, voice-enabled home automation platform with a 
 
 The aim, with what exists today:
 
-- **Every home protocol behind a plugin boundary.** Zigbee (through Zigbee2MQTT) and 433 MHz (through rtl_433) work. Matter is a scaffold. Z-Wave, BLE, KNX and the rest are planned.
+- **Every home protocol behind a plugin boundary.** Zigbee (through Zigbee2MQTT) and 433 MHz (through rtl_433) work. Matter is a scaffold ([plan](docs/MATTER-PLAN.md), which starts with WiZ). Z-Wave, BLE, KNX and the rest are planned.
 - **Capability-sandboxed plugins.** WASM components that can only reach the topics, subjects and hosts their manifest lists. Signature checked at install.
 - **Local automation.** YAML rules with CEL conditions.
 - **Local voice.** Wake word, speech-to-text and speech output run on the machine. Microphone, speech-to-text and wake phrase are behind build features.
@@ -66,6 +66,8 @@ pnpm -C panel install && pnpm -C panel dev
 ```
 
 Open <http://127.0.0.1:5173> and sign in as `user` with the `IOT_DEV_PASSWORD` from `tools/devcerts/generated/keycloak/keycloak.env`. Change it under <http://localhost:8080/realms/iotathome/account>.
+
+On Windows, once the steps above have been done, `powershell -ExecutionPolicy Bypass -File tools/iot-athome.ps1 install` puts "Start IoT-AtHome" and "Stop IoT-AtHome" on the desktop and in the Start menu. Start runs steps 2, 4 and 5 without rebuilding, with only the containers the panel needs, and opens the panel.
 
 Grafana is at <http://localhost:3001> (admin/admin), Keycloak at <http://localhost:8080> (admin, `KC_BOOTSTRAP_ADMIN_PASSWORD` in the same file). If port 8080 is taken, [use another one](deploy/compose/keycloak/README.md#if-port-8080-is-taken).
 

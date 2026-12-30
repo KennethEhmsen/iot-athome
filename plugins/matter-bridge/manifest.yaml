@@ -1,16 +1,13 @@
 # IoT-AtHome Matter (CSA) bridge — third WASM plugin (scaffold).
 #
-# Architecture: ADR-0014 picks python-matter-server as the controller
-# sidecar. A small Python WS→MQTT shim republishes events on the
-# `matter/nodes/<node_id>/endpoints/<endpoint_id>/clusters/<cluster_id>/<attribute>`
-# topic shape; this plugin subscribes there, translates each event into
-# canonical iot.device.v1.EntityState, and publishes on
-# `device.matter.<node_id>-<endpoint_id>.<entity>.state`.
+# Architecture: ADR-0014. matterjs-server is the controller sidecar. A
+# small link republishes its events on MQTT under `matter/nodes/`; this
+# plugin translates each into canonical iot.device.v1.EntityState and
+# publishes on `device.matter.<node_id>-<endpoint_id>.<entity>.state`.
 #
-# Phase 1 (compose stack + OTBR firmware) and Phase 2 (this plugin
-# scaffold) ship together; the translator (Phase 3) covers OnOff,
-# LevelControl, TemperatureMeasurement, OccupancySensing, BooleanState
-# clusters. See docs/MATTER-PLAN.md for the phased arc.
+# The filter below is one level short of ADR-0014's topics and matches
+# nothing yet. Fix it together with the translator (step C in
+# docs/MATTER-PLAN.md).
 #
 # The iot-registry bus-watcher (M3 W1.2) auto-registers each
 # `(matter, <node_id>-<endpoint_id>)` pair on first publish — no
@@ -21,9 +18,9 @@ id: matter-bridge
 name: Matter (CSA) Bridge
 version: 0.0.0-scaffold
 description: >
-  Bridges Matter controller events (via python-matter-server's
-  WS→MQTT shim) into canonical EntityState bus events. Scaffold
-  — translator lands in Phase 3 of the Matter integration arc.
+  Bridges Matter controller events (via matterjs-server's
+  WS→MQTT link) into canonical EntityState bus events. Scaffold
+  — the translator is step C in docs/MATTER-PLAN.md.
 authors: ["IoT-AtHome"]
 license: "Apache-2.0 OR MIT"
 
@@ -36,7 +33,7 @@ entrypoint: plugin.wasm
 capabilities:
   mqtt:
     subscribe:
-      # Matter shim's canonical topic shape — see ADR-0014.
+      # See the note on the filter at the top of this file.
       - "matter/nodes/+/+/+/+/+"
   bus:
     publish:
