@@ -352,6 +352,14 @@ pub async fn get_device_history(
 // ---------- Error translation ----------
 
 pub(crate) fn grpc_to_api(status: &tonic::Status) -> (StatusCode, Json<ApiError>) {
+    service_to_api("registry", status)
+}
+
+/// An error from `service`, whose name starts the code.
+pub(crate) fn service_to_api(
+    service: &str,
+    status: &tonic::Status,
+) -> (StatusCode, Json<ApiError>) {
     let http = match status.code() {
         tonic::Code::NotFound => StatusCode::NOT_FOUND,
         tonic::Code::InvalidArgument => StatusCode::BAD_REQUEST,
@@ -360,7 +368,10 @@ pub(crate) fn grpc_to_api(status: &tonic::Status) -> (StatusCode, Json<ApiError>
         tonic::Code::FailedPrecondition => StatusCode::CONFLICT,
         _ => StatusCode::BAD_GATEWAY,
     };
-    let code = format!("registry.{}", status.code().description().replace(' ', "_"));
+    let code = format!(
+        "{service}.{}",
+        status.code().description().replace(' ', "_")
+    );
     (
         http,
         Json(ApiError {

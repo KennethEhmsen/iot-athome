@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::dir::{Dir, Item};
 use crate::expr::{self, Expr};
 use crate::template::PayloadTemplate;
 use crate::time::{ClockTime, Day, Offset, Span, SunEvent};
@@ -395,6 +396,26 @@ impl TryFrom<String> for Check {
 /// message would go nowhere.
 const LIGHT_PLUGINS: [&str; 1] = ["zigbee2mqtt"];
 
+/// Split a light's `<plugin>/<device>`.
+///
+/// # Errors
+/// No plugin would obey a command to it.
+pub fn light_target(target: &str) -> Result<(&str, &str), String> {
+    target
+        .split_once('/')
+        .filter(|(p, d)| {
+            LIGHT_PLUGINS.contains(p)
+                && !d.is_empty()
+                && d.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c))
+        })
+        .ok_or_else(|| {
+            format!(
+                "light: target `{target}` must be zigbee2mqtt/<name>, with the name in lowercase"
+            )
+        })
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(try_from = "RawLight")]
 pub struct Light {
@@ -427,21 +448,7 @@ impl TryFrom<RawLight> for Light {
     type Error = String;
 
     fn try_from(raw: RawLight) -> Result<Self, String> {
-        let (plugin, device) = raw
-            .target
-            .split_once('/')
-            .filter(|(p, d)| {
-                LIGHT_PLUGINS.contains(p)
-                    && !d.is_empty()
-                    && d.chars()
-                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c))
-            })
-            .ok_or_else(|| {
-                format!(
-                    "light: target `{}` must be zigbee2mqtt/<name>, with the name in lowercase",
-                    raw.target
-                )
-            })?;
+        let (plugin, device) = light_target(&raw.target)?;
         if raw.on.is_none() && raw.brightness.is_none() && raw.color.is_none() {
             return Err("light: set at least one of `on`, `brightness` and `color`".into());
         }
@@ -615,95 +622,18 @@ impl Rule {
     }
 }
 
-/// The rules directory, reread when a file in it changes.
-#[derive(Debug)]
-pub struct RuleDir {
-    dir: std::path::PathBuf,
-    files: BTreeMap<std::path::PathBuf, RuleFile>,
-}
+/// The rules directory.
+pub type RuleDir = Dir<Rule>;
 
-#[derive(Debug)]
-struct RuleFile {
-    /// Modification time and size when last read.
-    stamp: (Option<std::time::SystemTime>, u64),
-    /// The last version that compiled.
-    rule: Option<Rule>,
-}
+impl Item for Rule {
+    type Error = RuleError;
 
-impl RuleDir {
-    #[must_use]
-    pub fn new(dir: impl Into<std::path::PathBuf>) -> Self {
-        Self {
-            dir: dir.into(),
-            files: BTreeMap::new(),
-        }
+    fn read(path: &std::path::Path) -> Result<Self, RuleError> {
+        Self::from_file(path)
     }
 
-    /// Look for new, changed and removed files. Returns all rules if there
-    /// were any.
-    ///
-    /// A changed file that doesn't compile is logged, and its previous
-    /// version stays in use. A missing directory means no rules.
-    ///
-    /// # Errors
-    /// The directory exists but can't be read.
-    pub fn poll(&mut self) -> std::io::Result<Option<Vec<Rule>>> {
-        let mut changed = false;
-        let mut seen = Vec::new();
-        let entries = match std::fs::read_dir(&self.dir) {
-            Ok(entries) => Some(entries),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        for entry in entries.into_iter().flatten() {
-            let path = entry?.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("yaml") {
-                continue;
-            }
-            // Gone since the listing: the next poll sees it as removed.
-            let Ok(meta) = std::fs::metadata(&path) else {
-                continue;
-            };
-            seen.push(path.clone());
-            let stamp = (meta.modified().ok(), meta.len());
-            if self.files.get(&path).is_some_and(|f| f.stamp == stamp) {
-                continue;
-            }
-            changed = true;
-            let previous = self.files.remove(&path).and_then(|f| f.rule);
-            let rule = match Rule::from_file(&path) {
-                Ok(rule) => Some(rule),
-                Err(e) => {
-                    tracing::error!(
-                        path = %path.display(),
-                        error = %e,
-                        keeping_previous = previous.is_some(),
-                        "invalid rule"
-                    );
-                    previous
-                }
-            };
-            self.files.insert(path, RuleFile { stamp, rule });
-        }
-        let before = self.files.len();
-        self.files.retain(|path, _| seen.contains(path));
-        changed |= self.files.len() != before;
-        Ok(changed.then(|| self.rules()))
-    }
-
-    /// The rules in use, sorted by id. Of two with the same id, the first
-    /// file wins.
-    fn rules(&self) -> Vec<Rule> {
-        let mut rules: BTreeMap<String, Rule> = BTreeMap::new();
-        for (path, file) in &self.files {
-            let Some(rule) = &file.rule else { continue };
-            if rules.contains_key(&rule.id) {
-                tracing::error!(path = %path.display(), rule = %rule.id, "rule id already in use");
-                continue;
-            }
-            rules.insert(rule.id.clone(), rule.clone());
-        }
-        rules.into_values().collect()
+    fn id(&self) -> &str {
+        &self.id
     }
 }
 

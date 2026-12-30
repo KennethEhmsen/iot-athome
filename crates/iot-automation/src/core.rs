@@ -15,6 +15,7 @@ use serde_json::{json, Map, Value};
 use tracing::{debug, error, info, warn};
 
 use crate::expr::{eval_bool_with_timeout, Expr, Vars};
+use crate::room_light::{self, Outcome, Room, Status, Surroundings};
 use crate::rule::{same_value, Fire, Mode, RawAction, Rule, StateTrigger, Trigger};
 use crate::store::{Holds, Run, Store, Trace};
 use crate::template::interpolate;
@@ -75,6 +76,7 @@ pub struct Core<A, Z> {
     store: Store,
     audit: Option<Arc<AuditLog>>,
     rules: Vec<Arc<Rule>>,
+    rooms: Vec<Room>,
     seen: HashMap<String, Seen>,
     /// `becomes_true` rules that have fired and not been false since.
     fired: HashSet<String>,
@@ -137,6 +139,7 @@ where
             store,
             audit,
             rules: Vec::new(),
+            rooms: Vec::new(),
             seen: HashMap::new(),
             schedule: HashMap::new(),
             recent_messages: HashMap::new(),
@@ -211,6 +214,146 @@ where
         Ok(())
     }
 
+    /// Light these rooms from now on. Rooms that stay keep their state, also
+    /// if their settings changed.
+    ///
+    /// # Errors
+    /// The store can't be read or written.
+    pub async fn set_rooms(
+        &mut self,
+        configs: Vec<room_light::Config>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let mut old = std::mem::take(&mut self.rooms);
+        for config in configs.into_iter().filter(|c| c.enabled) {
+            let at = old.iter().position(|r| r.config.room == config.room);
+            let state = match at {
+                Some(at) => Some(old.swap_remove(at).state),
+                None => self.store.room_state(&config.room).await?,
+            };
+            let mut room = Room::new(config, state, now);
+            // Before the room looks at its sensors: was a lamp touched while
+            // we were down?
+            let known: Vec<_> = self
+                .seen
+                .iter()
+                .filter_map(|(subject, seen)| {
+                    let (light, entity) = room.config.light_entity(subject)?;
+                    Some((light.to_owned(), entity.to_owned(), value_of(&seen.payload)))
+                })
+                .collect();
+            for (light, entity, value) in known {
+                room.on_report(&light, &entity, value, now);
+            }
+            self.rooms.push(room);
+        }
+        for room in old {
+            self.store.delete_room_state(&room.config.room).await?;
+        }
+        info!(rooms = self.rooms.len(), "room lights in use");
+        self.step_rooms(None, now).await;
+        Ok(())
+    }
+
+    /// How each room light is doing, by room.
+    pub fn room_status(&self, now: DateTime<Utc>) -> HashMap<String, Status> {
+        self.rooms
+            .iter()
+            .map(|r| {
+                let at = self.surroundings(&r.config, now);
+                (r.config.room.clone(), r.status(&at))
+            })
+            .collect()
+    }
+
+    fn surroundings(&self, config: &room_light::Config, now: DateTime<Utc>) -> Surroundings {
+        let occupied = config.occupied_by.iter().any(|s| {
+            self.seen.get(s).is_some_and(|seen| {
+                room_light::occupied(value_of(&seen.payload), measured(seen), now)
+            })
+        });
+        let lux = config.lux.as_ref().and_then(|s| self.seen.get(s));
+        Surroundings {
+            now,
+            time: self.local(now).time(),
+            occupied,
+            lux: lux.and_then(|seen| value_of(&seen.payload).as_f64()),
+            sun: self.location.map(|at| sun_elevation(at, now)),
+        }
+    }
+
+    /// Let the rooms that `subject` matters to (all, if `None`) react.
+    async fn step_rooms(&mut self, subject: Option<&str>, now: DateTime<Utc>) {
+        for ix in 0..self.rooms.len() {
+            if subject.is_some_and(|s| !self.rooms[ix].config.watches(s)) {
+                continue;
+            }
+            let at = self.surroundings(&self.rooms[ix].config, now);
+            let room = &mut self.rooms[ix];
+            let before = room.state.clone();
+            let mut outcomes = Vec::new();
+            if let Some(subject) = subject {
+                if let (Some((light, entity)), Some(seen)) = (
+                    room.config.clone().light_entity(subject),
+                    self.seen.get(subject),
+                ) {
+                    outcomes.push(room.on_report(light, entity, value_of(&seen.payload), now));
+                }
+            }
+            outcomes.push(room.step(&at));
+            let id = room.config.room.clone();
+            // Save first: after a crash in between, the lamp is asked again.
+            if room.state != before {
+                let state = json!(room.state);
+                log_error(self.store.set_room_state(&id, &state).await);
+            }
+            for outcome in outcomes {
+                self.carry_out(&id, outcome, &at).await;
+            }
+        }
+    }
+
+    async fn carry_out(&self, room: &str, outcome: Outcome, at: &Surroundings) {
+        let mut sent = Vec::new();
+        let mut failed = None;
+        for command in &outcome.commands {
+            let (subject, payload) = command.message();
+            let result = self
+                .send(&subject, "iot.device.v1.Command", payload, &mut sent)
+                .await;
+            if let Err(e) = result {
+                warn!(room, error = %format!("{e:#}"), "could not set a light");
+                failed = Some(format!("{e:#}"));
+            }
+        }
+        if !sent.is_empty() {
+            if let Some(audit) = &self.audit {
+                let entry = json!({ "room": room, "reason": outcome.reason, "sent": sent });
+                if let Err(e) = audit.append("automation.room_light", entry).await {
+                    warn!(room, error = %e, "audit append failed");
+                }
+            }
+        }
+        if outcome.reason.is_none() && failed.is_none() {
+            return;
+        }
+        let trace = Trace {
+            first_at: at.now,
+            last_at: at.now,
+            times: 1,
+            trigger: outcome
+                .reason
+                .unwrap_or("a light did not answer")
+                .to_owned(),
+            outcome: if failed.is_some() { "failed" } else { "ran" }.to_owned(),
+            reason: failed.unwrap_or_default(),
+            detail: json!({
+                "occupied": at.occupied, "lux": at.lux, "sun_elevation": at.sun, "sent": sent,
+            }),
+        };
+        log_error(self.store.add_trace(&format!("room:{room}"), &trace).await);
+    }
+
     /// After a rules change or restart: does the value still meet a `for:`
     /// trigger's conditions?
     async fn start_or_end_hold(
@@ -270,6 +413,7 @@ where
         } else {
             None
         };
+        self.step_rooms(Some(subject), now).await;
         let value = value_of(&payload);
         for rule in self.rules.clone() {
             if !rule.triggers_on(subject) {
@@ -316,6 +460,7 @@ where
 
     /// Time has passed. Call about once a second.
     pub async fn tick(&mut self, now: DateTime<Utc>) {
+        self.step_rooms(None, now).await;
         let due: Vec<_> = self
             .holds
             .iter()
@@ -812,15 +957,20 @@ fn input(seen: Option<&Seen>, now: DateTime<Utc>) -> Value {
         Value::Object(fields) => fields.clone(),
         other => Map::from_iter([("value".to_owned(), other.clone())]),
     };
-    let measured = fields
+    let measured = measured(seen);
+    fields.insert("known".into(), true.into());
+    fields.insert("age_s".into(), (now - measured).num_seconds().max(0).into());
+    Value::Object(fields)
+}
+
+/// When a value was measured, or else when it arrived.
+fn measured(seen: &Seen) -> DateTime<Utc> {
+    seen.payload
         .get("at")
         .and_then(Value::as_str)
         .and_then(|at| at.split('.').next()?.parse().ok())
         .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
-        .unwrap_or(seen.at);
-    fields.insert("known".into(), true.into());
-    fields.insert("age_s".into(), (now - measured).num_seconds().max(0).into());
-    Value::Object(fields)
+        .unwrap_or(seen.at)
 }
 
 /// What a trace says about a condition's surroundings.
@@ -1276,6 +1426,58 @@ mod tests {
         let payload = json!({ "value": true, "at": at });
         house.core.on_message(MOTION, payload, house.now).await;
         assert_eq!(house.sent(), ["on"]);
+    }
+
+    // ----------------------------------------------------- room light
+
+    #[tokio::test]
+    async fn a_room_is_lit_and_a_rule_can_take_over() {
+        const SWITCH: &str = "device.zigbee2mqtt.lamp.switch.state";
+        let rule = rule(
+            "triggers: [{ event: motion, value: film }]\n\
+             actions: [!light { target: zigbee2mqtt/lamp, on: false }]",
+        );
+        let mut house = House::new(&[&rule]).await;
+        let config: room_light::Config = serde_yaml::from_str(&format!(
+            "room: hall\noccupied_by: [{MOTION}]\nlights: [zigbee2mqtt/lamp]\n\
+             only_when_dark: false\ndim_before_off: null"
+        ))
+        .unwrap();
+        house.report(SWITCH, false).await;
+        house
+            .core
+            .set_rooms(vec![config.clone()], house.now)
+            .await
+            .unwrap();
+        house.report(MOTION, true).await;
+        assert_eq!(house.sent(), ["light"]);
+        house.report(SWITCH, true).await;
+        house.report(MOTION, false).await;
+        house.pass(200).await;
+
+        // The wait goes on after a restart.
+        house.restart_after(0).await;
+        house.core.set_rooms(vec![config], house.now).await.unwrap();
+        house.pass(99).await;
+        assert!(house.sent().is_empty());
+        house.pass(1).await;
+        assert_eq!(house.sent(), ["light"]);
+        house.report(SWITCH, false).await;
+        house.report(MOTION, true).await;
+        house.report(SWITCH, true).await;
+        house.pass(10).await;
+        house.sent();
+
+        house.report(MOTION, "film").await;
+        assert_eq!(house.sent(), ["light"], "the rule");
+        house.report(SWITCH, false).await;
+        house.report(MOTION, true).await;
+        house.pass(60).await;
+        assert!(house.sent().is_empty(), "the room leaves it off");
+        let status = &house.core.room_status(house.now)["hall"];
+        assert_eq!(status.phase, room_light::Phase::Manual);
+        let traces = house.core.store.traces("room:hall", 50).await.unwrap();
+        assert_eq!(traces.len(), 4);
     }
 
     // ------------------------------------------- the weather examples

@@ -13,7 +13,8 @@ use iot_proto::iot::common::v1::Ulid as PbUlid;
 use iot_proto::iot::device::v1::Device;
 use iot_proto::iot::registry::v1::registry_service_client::RegistryServiceClient;
 use iot_proto::iot::registry::v1::{
-    DeleteDeviceRequest, GetDeviceRequest, ListDevicesRequest, UpsertDeviceRequest,
+    DeleteDeviceRequest, DeleteRoomRequest, GetDeviceRequest, ListDevicesRequest, ListRoomsRequest,
+    Room, SetDeviceRoomsRequest, UpsertDeviceRequest, UpsertRoomRequest,
 };
 use tonic::transport::Endpoint;
 
@@ -137,6 +138,68 @@ async fn upsert_list_get_delete() -> Result<(), Box<dyn std::error::Error>> {
         "test-renamed"
     );
 
+    // Rooms: two with the same name, the device in both, one removed.
+    let mut rooms = Vec::new();
+    for name in ["Køkken", "Køkken"] {
+        let room = Room {
+            name: name.into(),
+            icon: "kitchen".into(),
+            ..Default::default()
+        };
+        let room = client
+            .upsert_room(UpsertRoomRequest { room: Some(room) })
+            .await?
+            .into_inner()
+            .room
+            .expect("room");
+        rooms.push(room.id);
+    }
+    assert_eq!(rooms, ["koekken", "koekken-2"]);
+    let mut set = SetDeviceRoomsRequest {
+        id: Some(PbUlid { value: id.clone() }),
+        rooms: rooms.clone(),
+    };
+    let device = client.set_device_rooms(set.clone()).await?.into_inner();
+    let device = device.device.expect("device");
+    assert_eq!(device.rooms, rooms);
+    assert_eq!(device.label, "test-renamed", "nothing else changed");
+
+    set.rooms = vec!["attic".into()];
+    let refused = client.set_device_rooms(set).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    client
+        .delete_room(DeleteRoomRequest {
+            id: "koekken-2".into(),
+        })
+        .await?;
+    let device = client
+        .get_device(GetDeviceRequest {
+            id: Some(PbUlid { value: id.clone() }),
+        })
+        .await?
+        .into_inner()
+        .device
+        .expect("device");
+    assert_eq!(
+        device.rooms,
+        ["koekken"],
+        "a refused change changes nothing"
+    );
+    let left = client.list_rooms(ListRoomsRequest {}).await?.into_inner();
+    assert_eq!(left.rooms.len(), 1);
+    let unknown = Room {
+        id: "attic".into(),
+        name: "Attic".into(),
+        ..Default::default()
+    };
+    let refused = client
+        .upsert_room(UpsertRoomRequest {
+            room: Some(unknown),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::NotFound);
+
     // 5. Delete.
     let del = client
         .delete_device(DeleteDeviceRequest {
@@ -159,7 +222,15 @@ async fn upsert_list_get_delete() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     assert_eq!(
         kinds,
-        vec!["device.created", "device.updated", "device.deleted"],
+        vec![
+            "device.created",
+            "device.updated",
+            "room.created",
+            "room.created",
+            "device.rooms_set",
+            "room.deleted",
+            "device.deleted"
+        ],
         "audit log should record the full lifecycle in order"
     );
 

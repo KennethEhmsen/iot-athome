@@ -18,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "iot/device/v1/entity_event.proto",
         "iot/bus/v1/envelope.proto",
         "iot/registry/v1/registry_service.proto",
+        "iot/automation/v1/automation_service.proto",
     ]
     .iter()
     .map(|p| schemas.join(p))

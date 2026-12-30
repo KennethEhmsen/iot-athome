@@ -2740,6 +2740,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "tokio-stream",
+ "tonic 0.12.3",
  "tracing",
 ]
 

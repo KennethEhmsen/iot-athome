@@ -14,6 +14,7 @@ pub mod commands;
 mod crypto;
 pub mod handlers;
 pub mod json;
+pub mod rooms;
 pub mod state;
 pub mod stream;
 pub mod tracing_mw;
@@ -23,8 +24,9 @@ use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
 use axum::middleware;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::Router;
+use iot_proto::iot::automation::v1::automation_service_client::AutomationServiceClient;
 use iot_proto::iot::registry::v1::registry_service_client::RegistryServiceClient;
 use serde::Deserialize;
 use tokio::net::TcpListener;
@@ -43,6 +45,11 @@ pub struct Config {
     /// default; mTLS story lands with Envoy wiring.
     #[serde(default = "default_registry_url")]
     pub registry_url: String,
+
+    /// Where to reach `iot-automation` over gRPC. Everything but automatic
+    /// light works without it.
+    #[serde(default = "default_automation_url")]
+    pub automation_url: String,
 
     /// Optional NATS connection for the `/stream` endpoint.
     #[serde(default)]
@@ -65,6 +72,7 @@ impl Default for Config {
         Self {
             listen: default_listen(),
             registry_url: default_registry_url(),
+            automation_url: default_automation_url(),
             bus: None,
             oidc: None,
             allow_anonymous: false,
@@ -78,6 +86,10 @@ fn default_listen() -> SocketAddr {
 
 fn default_registry_url() -> String {
     "http://127.0.0.1:50051".into()
+}
+
+fn default_automation_url() -> String {
+    "http://127.0.0.1:50052".into()
 }
 
 /// The login check the config asks for. `None` only when the config says that
@@ -121,6 +133,16 @@ pub async fn run(cfg: Config) -> Result<()> {
         state::inject_traceparent as state::TraceparentInterceptor,
     );
 
+    let automation = Endpoint::from_shared(cfg.automation_url.clone())
+        .context("invalid automation URL")?
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(10))
+        .connect_lazy();
+    let automation_client: state::AutomationClient = AutomationServiceClient::with_interceptor(
+        automation,
+        state::inject_traceparent as state::TraceparentInterceptor,
+    );
+
     let bus = if let Some(bus_cfg) = cfg.bus {
         match iot_bus::Bus::connect(bus_cfg).await {
             Ok(b) => {
@@ -161,6 +183,7 @@ pub async fn run(cfg: Config) -> Result<()> {
 
     let state = state::AppState {
         registry_client,
+        automation_client,
         bus,
         verifier,
         history,
@@ -195,6 +218,18 @@ pub fn router(state: state::AppState) -> Router {
         .route(
             "/api/v1/devices/{id}/commands",
             post(commands::send_command),
+        )
+        .route("/api/v1/devices/{id}/rooms", put(rooms::set_device_rooms))
+        .route("/api/v1/rooms", get(rooms::list).post(rooms::create))
+        .route(
+            "/api/v1/rooms/{id}",
+            put(rooms::update).delete(rooms::delete),
+        )
+        .route(
+            "/api/v1/rooms/{id}/light",
+            get(rooms::get_light)
+                .put(rooms::put_light)
+                .delete(rooms::delete_light),
         )
         // M5a W4.1: optional long-term history. Returns 503 with
         // code `history.disabled` when the host wasn't started with

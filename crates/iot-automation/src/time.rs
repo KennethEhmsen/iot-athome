@@ -1,11 +1,11 @@
 //! Durations, clock times and the sun, as rules write them.
 
 use chrono::{DateTime, Datelike as _, Days, NaiveTime, TimeDelta, TimeZone, Utc, Weekday};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// A duration such as `30s`, `5m`, `2h` or `1h30m`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(try_from = "String")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Span(pub TimeDelta);
 
 /// Longest duration a rule may use. Also keeps date arithmetic in range.
@@ -21,6 +21,19 @@ impl TryFrom<String> for Span {
             .ok_or_else(|| {
                 format!("`{src}` is not a duration; write for example 30s, 5m, 2h or 1h30m")
             })
+    }
+}
+
+impl From<Span> for String {
+    fn from(Span(d): Span) -> Self {
+        let s = d.num_seconds();
+        let parts = [(s / 3600, "h"), (s / 60 % 60, "m"), (s % 60, "s")];
+        let mut text = Self::new();
+        for (n, unit) in parts.into_iter().filter(|(n, _)| *n > 0) {
+            text += &n.to_string();
+            text += unit;
+        }
+        text
     }
 }
 
@@ -72,9 +85,15 @@ impl TryFrom<String> for Offset {
 }
 
 /// `HH:MM` on the wall clock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "String")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct ClockTime(pub NaiveTime);
+
+impl From<ClockTime> for String {
+    fn from(time: ClockTime) -> Self {
+        time.0.format("%H:%M").to_string()
+    }
+}
 
 impl TryFrom<String> for ClockTime {
     type Error = String;
@@ -309,6 +328,7 @@ mod tests {
     fn durations() {
         assert_eq!(span("90s").unwrap(), TimeDelta::seconds(90));
         assert_eq!(span("1h30m").unwrap(), TimeDelta::minutes(90));
+        assert_eq!(String::from(Span(TimeDelta::seconds(5405))), "1h30m5s");
         for bad in [
             "",
             "5",

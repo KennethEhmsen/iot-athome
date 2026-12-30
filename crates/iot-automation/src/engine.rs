@@ -15,11 +15,18 @@ use chrono::{DateTime, Local, Utc};
 use futures::StreamExt as _;
 use iot_audit::AuditLog;
 use iot_bus::Bus;
+use iot_proto_core::iot::automation::v1::RoomLight;
 use iot_proto_core::iot::device::v1::EntityState;
 use prost::Message as _;
+use serde_json::json;
+use tokio::sync::mpsc;
+use tonic::Status;
 use tracing::{debug, info, warn};
 
+use crate::api::Task;
 use crate::core::{Actuator, Core};
+use crate::dir::Dir;
+use crate::room_light;
 use crate::rule::{Rule, RuleDir};
 use crate::store::Store;
 use crate::time::Location;
@@ -39,6 +46,8 @@ enum Source {
 #[derive(Debug)]
 pub struct Engine {
     source: Source,
+    rooms: Option<Dir<room_light::Config>>,
+    tasks: Option<mpsc::Receiver<Task>>,
     bus: Bus,
     audit: Option<Arc<AuditLog>>,
     store: Option<Store>,
@@ -66,6 +75,8 @@ impl Engine {
     pub fn new(rules: Vec<Rule>, bus: Bus) -> Self {
         Self {
             source: Source::Fixed(rules),
+            rooms: None,
+            tasks: None,
             bus,
             audit: None,
             store: None,
@@ -86,6 +97,20 @@ impl Engine {
     #[must_use]
     pub fn with_audit(mut self, audit: Arc<AuditLog>) -> Self {
         self.audit = Some(audit);
+        self
+    }
+
+    /// Light rooms as the files in `dir` say, and follow changes to it.
+    #[must_use]
+    pub fn with_rooms(mut self, dir: Dir<room_light::Config>) -> Self {
+        self.rooms = Some(dir);
+        self
+    }
+
+    /// Do what comes in through [`crate::api::Api`].
+    #[must_use]
+    pub fn with_api(mut self, tasks: mpsc::Receiver<Task>) -> Self {
+        self.tasks = Some(tasks);
         self
     }
 
@@ -118,6 +143,8 @@ impl Engine {
     pub async fn run(self) -> Result<()> {
         let Self {
             mut source,
+            mut rooms,
+            mut tasks,
             bus,
             audit,
             store,
@@ -128,7 +155,7 @@ impl Engine {
             Some(store) => store,
             None => Store::in_memory().await.context("open in-memory store")?,
         };
-        let mut core = Core::new(bus.clone(), Local, location, store, audit)
+        let mut core = Core::new(bus.clone(), Local, location, store, audit.clone())
             .await
             .context("read the automation database")?;
 
@@ -157,6 +184,12 @@ impl Engine {
         core.set_rules(rules, clock())
             .await
             .context("start rules")?;
+        if let Some(dir) = &mut rooms {
+            let configs = dir.poll().context("read room lights")?.unwrap_or_default();
+            core.set_rooms(configs, clock())
+                .await
+                .context("start room lights")?;
+        }
         info!("automation engine started");
 
         let mut second = tokio::time::interval(Duration::from_secs(1));
@@ -178,7 +211,15 @@ impl Engine {
                     )
                     .await;
                 }
+                Some(task) = next_task(&mut tasks) => {
+                    do_task(task, rooms.as_mut(), &mut core, audit.as_deref(), clock()).await;
+                }
                 _ = second.tick() => {
+                    if let Some(dir) = &mut rooms {
+                        if let Err(e) = reload_rooms(dir, &mut core, clock()).await {
+                            warn!(error = %format!("{e:#}"), "could not change room lights");
+                        }
+                    }
                     if let Source::Dir(dir) = &mut source {
                         match dir.poll() {
                             Ok(Some(rules)) => {
@@ -196,6 +237,89 @@ impl Engine {
         }
         info!("engine subscription ended");
         Ok(())
+    }
+}
+
+async fn next_task(tasks: &mut Option<mpsc::Receiver<Task>>) -> Option<Task> {
+    match tasks {
+        Some(tasks) => tasks.recv().await,
+        None => None,
+    }
+}
+
+async fn reload_rooms(
+    dir: &mut Dir<room_light::Config>,
+    core: &mut Core<Bus, Local>,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    if let Some(configs) = dir.poll().context("read the room lights directory")? {
+        core.set_rooms(configs, now).await?;
+    }
+    Ok(())
+}
+
+async fn do_task(
+    task: Task,
+    dir: Option<&mut Dir<room_light::Config>>,
+    core: &mut Core<Bus, Local>,
+    audit: Option<&AuditLog>,
+    now: DateTime<Utc>,
+) {
+    let failed = |e: anyhow::Error| {
+        warn!(error = %format!("{e:#}"), "could not change room lights");
+        Status::internal(format!("{e:#}"))
+    };
+    let record = |kind: &'static str, entry: serde_json::Value| async move {
+        if let Some(audit) = audit {
+            if let Err(e) = audit.append(kind, entry).await {
+                warn!(error = %e, "audit append failed");
+            }
+        }
+    };
+    let Some(dir) = dir else {
+        return; // Dropping the reply says that nobody is home.
+    };
+    // Whoever asked may have hung up; then nobody needs the answer.
+    match task {
+        Task::ListRoomLights(reply) => {
+            let mut status = core.room_status(now);
+            let lights = dir
+                .items()
+                .iter()
+                .map(|c| to_proto(c, status.remove(&c.room)))
+                .collect();
+            let _ = reply.send(Ok(lights));
+        }
+        Task::PutRoomLight(config, reply) => {
+            let result = async {
+                dir.write(&config.room, &serde_yaml::to_string(&config)?)
+                    .context("write the room light")?;
+                reload_rooms(dir, core, now).await?;
+                record("automation.room_light_set", json!(config)).await;
+                let status = core.room_status(now).remove(&config.room);
+                Ok(to_proto(&config, status))
+            };
+            let _ = reply.send(result.await.map_err(failed));
+        }
+        Task::DeleteRoomLight(room, reply) => {
+            let result = async {
+                let deleted = dir.remove(&room).context("remove the room light")?;
+                reload_rooms(dir, core, now).await?;
+                if deleted {
+                    record("automation.room_light_deleted", json!({ "room": room })).await;
+                }
+                Ok(deleted)
+            };
+            let _ = reply.send(result.await.map_err(failed));
+        }
+    }
+}
+
+fn to_proto(config: &room_light::Config, status: Option<room_light::Status>) -> RoomLight {
+    RoomLight {
+        room: config.room.clone(),
+        config_json: json!(config).to_string(),
+        status_json: status.map_or_else(String::new, |s| json!(s).to_string()),
     }
 }
 

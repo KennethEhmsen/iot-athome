@@ -15,6 +15,7 @@ A snapshot, not a source of truth: the code, the ADRs and the milestone plans wi
 | Device state | A plugin publishes state, the registry registers the device, and the gateway streams it to the panel. The last known state survives a panel reload. |
 | Device control | On, off and toggle for Zigbee, from a rule, `iot-voice send` or the panel's switch (on/off) to `zigbee2mqtt/<name>/set`. Brightness and colour from a rule or the panel's sliders. **Tested with a simulated bulb, not yet with a real one.** |
 | Rules | YAML with CEL conditions, triggered by device state, durations ("no motion for 5 minutes"), clock times, the sun or voice intents. Timers survive a restart, edits take effect at once, and `iotctl rule trace` tells why a rule did or did not run. **Tested with simulated devices, not yet with real ones.** |
+| Rooms | Made in the panel, with their devices and automatic light: on when someone comes into a dark room, dimmed and then off when it is empty, and left alone when a person has used the switch ([ADR-0020](adr/0020-rooms-and-room-light.md)). **Tested with a simulated sensor and bulb, not yet with real ones.** |
 | Plugins | WASM components with per-manifest limits on bus, MQTT, HTTP and CPU. The host can wake a plugin on a timer and hand it settings. Restarted on crash, parked after repeated crashes. |
 | Voice | Text intents work. Microphone, Whisper and wake phrase are behind build features. |
 | History | Optional TimescaleDB backend with a chart in the panel. |

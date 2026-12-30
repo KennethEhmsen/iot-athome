@@ -14,8 +14,10 @@ use iot_audit::AuditLog;
 use iot_bus::Bus;
 use iot_proto::iot::registry::v1::registry_service_server::RegistryService;
 use iot_proto::iot::registry::v1::{
-    DeleteDeviceRequest, DeleteDeviceResponse, GetDeviceRequest, GetDeviceResponse,
-    ListDevicesRequest, ListDevicesResponse, UpsertDeviceRequest, UpsertDeviceResponse,
+    DeleteDeviceRequest, DeleteDeviceResponse, DeleteRoomRequest, DeleteRoomResponse,
+    GetDeviceRequest, GetDeviceResponse, ListDevicesRequest, ListDevicesResponse, ListRoomsRequest,
+    ListRoomsResponse, SetDeviceRoomsRequest, SetDeviceRoomsResponse, UpsertDeviceRequest,
+    UpsertDeviceResponse, UpsertRoomRequest, UpsertRoomResponse,
 };
 use prost::Message as _;
 use sqlx::SqlitePool;
@@ -222,11 +224,88 @@ impl RegistryService for RegistrySvc {
         })
         .await
     }
+
+    #[instrument(skip(self, request))]
+    async fn set_device_rooms(
+        &self,
+        request: Request<SetDeviceRoomsRequest>,
+    ) -> Result<Response<SetDeviceRoomsResponse>, Status> {
+        let ctx = extract_ctx(request.metadata());
+        iot_observability::traceparent::with_context(ctx, async move {
+            let SetDeviceRoomsRequest { id, rooms } = request.into_inner();
+            let id = id
+                .ok_or_else(|| Status::invalid_argument("id is required"))?
+                .value;
+            let device = self
+                .repo
+                .set_device_rooms(&id, &rooms)
+                .await
+                .map_err(map_repo_err)?;
+            self.audit_write(
+                "device.rooms_set",
+                serde_json::json!({ "id": id, "rooms": rooms }),
+            )
+            .await;
+            // Tells open panels to read the device again.
+            self.bus_publish_state(&device).await;
+            Ok(Response::new(SetDeviceRoomsResponse {
+                device: Some(device),
+            }))
+        })
+        .await
+    }
+
+    #[instrument(skip(self, _request))]
+    async fn list_rooms(
+        &self,
+        _request: Request<ListRoomsRequest>,
+    ) -> Result<Response<ListRoomsResponse>, Status> {
+        let rooms = self.repo.list_rooms().await.map_err(map_repo_err)?;
+        Ok(Response::new(ListRoomsResponse { rooms }))
+    }
+
+    #[instrument(skip(self, request))]
+    async fn upsert_room(
+        &self,
+        request: Request<UpsertRoomRequest>,
+    ) -> Result<Response<UpsertRoomResponse>, Status> {
+        let room = request
+            .into_inner()
+            .room
+            .ok_or_else(|| Status::invalid_argument("room is required"))?;
+        let kind = if room.id.is_empty() {
+            "room.created"
+        } else {
+            "room.updated"
+        };
+        let room = self.repo.upsert_room(room).await.map_err(map_repo_err)?;
+        self.audit_write(
+            kind,
+            serde_json::json!({ "id": room.id, "name": room.name, "icon": room.icon }),
+        )
+        .await;
+        Ok(Response::new(UpsertRoomResponse { room: Some(room) }))
+    }
+
+    #[instrument(skip(self, request))]
+    async fn delete_room(
+        &self,
+        request: Request<DeleteRoomRequest>,
+    ) -> Result<Response<DeleteRoomResponse>, Status> {
+        let id = request.into_inner().id;
+        let deleted = self.repo.delete_room(&id).await.map_err(map_repo_err)?;
+        if deleted {
+            self.audit_write("room.deleted", serde_json::json!({ "id": id }))
+                .await;
+        }
+        Ok(Response::new(DeleteRoomResponse { deleted }))
+    }
 }
 
 fn map_repo_err(e: RepoError) -> Status {
     match e {
-        RepoError::NotFound(id) => Status::not_found(format!("device not found: {id}")),
+        RepoError::NotFound(_) => Status::not_found(e.to_string()),
+        RepoError::Invalid(why) => Status::invalid_argument(why),
         RepoError::Sqlx(err) => Status::internal(format!("storage: {err}")),
         RepoError::Json(err) => Status::internal(format!("serde: {err}")),
     }

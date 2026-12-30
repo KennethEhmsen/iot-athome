@@ -7,6 +7,8 @@ import Callback from "./pages/Callback";
 import DeviceHistory from "./pages/DeviceHistory";
 import Devices from "./pages/Devices";
 import Home from "./pages/Home";
+import Room from "./pages/Room";
+import Rooms from "./pages/Rooms";
 import SignIn from "./pages/SignIn";
 
 export default function App() {
@@ -27,6 +29,10 @@ export default function App() {
               <Icon name="home" className="hidden sm:block h-5 w-5" />
               Home
             </NavLink>
+            <NavLink to="/rooms" className={linkClass}>
+              <Icon name="living-room" className="hidden sm:block h-5 w-5" />
+              Rooms
+            </NavLink>
             <NavLink to="/devices" className={linkClass}>
               <Icon name="devices" className="hidden sm:block h-5 w-5" />
               Devices
@@ -40,6 +46,8 @@ export default function App() {
           {signedIn || finishingSignIn ? (
             <Routes>
               <Route path="/" element={<Home />} />
+              <Route path="/rooms" element={<Rooms />} />
+              <Route path="/rooms/:id" element={<Room />} />
               <Route path="/devices" element={<Devices />} />
               <Route path="/devices/:id/history" element={<DeviceHistory />} />
               <Route path="/callback" element={<Callback />} />

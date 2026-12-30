@@ -1,6 +1,7 @@
 //! Shared handler state.
 
 use iot_bus::Bus;
+use iot_proto::iot::automation::v1::automation_service_client::AutomationServiceClient;
 use iot_proto::iot::registry::v1::registry_service_client::RegistryServiceClient;
 use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Channel;
@@ -20,6 +21,9 @@ pub type TraceparentInterceptor = fn(Request<()>) -> Result<Request<()>, Status>
 /// the `InterceptedService` generics.
 pub type RegistryClient =
     RegistryServiceClient<InterceptedService<Channel, TraceparentInterceptor>>;
+
+pub type AutomationClient =
+    AutomationServiceClient<InterceptedService<Channel, TraceparentInterceptor>>;
 
 /// Interceptor body: read the current task-local TraceContext and
 /// inject it as the `traceparent` metadata entry.
@@ -53,6 +57,8 @@ pub fn inject_traceparent(mut req: Request<()>) -> Result<Request<()>, Status> {
 #[derive(Clone)]
 pub struct AppState {
     pub registry_client: RegistryClient,
+    /// Connects when first used, and again after a restart of the engine.
+    pub automation_client: AutomationClient,
     pub bus: Option<Bus>,
     /// OIDC bearer verifier. `None` = `allow_anonymous`.
     pub verifier: Option<Verifier>,
@@ -70,7 +76,6 @@ impl std::fmt::Debug for AppState {
             .field("bus", &self.bus.is_some())
             .field("verifier", &self.verifier.is_some())
             .field("history", &self.history.is_some())
-            .field("registry_client", &"<tonic client>")
-            .finish()
+            .finish_non_exhaustive()
     }
 }

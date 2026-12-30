@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use iot_proto::iot::device::v1::{Device, Entity, ReadWrite, TrustLevel};
+use iot_proto::iot::registry::v1::Room;
 use sqlx::{Row as _, SqlitePool};
 use thiserror::Error;
 use tracing::instrument;
@@ -17,8 +18,10 @@ pub enum RepoError {
     Sqlx(#[from] sqlx::Error),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("device not found: {0}")]
+    #[error("not found: {0}")]
     NotFound(String),
+    #[error("{0}")]
+    Invalid(String),
 }
 
 pub type Result<T> = std::result::Result<T, RepoError>;
@@ -205,7 +208,7 @@ impl DeviceRepo {
         .bind(id)
         .fetch_optional(&self.pool)
         .await?
-        .ok_or_else(|| RepoError::NotFound(id.to_owned()))?;
+        .ok_or_else(|| RepoError::NotFound(format!("device {id}")))?;
 
         let device_base = row_to_device(&row)?;
         let id_s = device_base
@@ -308,9 +311,132 @@ impl DeviceRepo {
             .await?;
         Ok(r.rows_affected() > 0)
     }
+
+    /// Put a device in `rooms` and no others.
+    #[instrument(skip(self))]
+    pub async fn set_device_rooms(&self, id: &str, rooms: &[String]) -> Result<Device> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT id FROM devices WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| RepoError::NotFound(format!("device {id}")))?;
+        sqlx::query("DELETE FROM device_rooms WHERE device_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        for room in rooms {
+            // Inserts nothing if there is no such room.
+            let added = sqlx::query(
+                "INSERT OR IGNORE INTO device_rooms (device_id, room)
+                 SELECT ?, id FROM rooms WHERE id = ?",
+            )
+            .bind(id)
+            .bind(room)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if added == 0 {
+                return Err(RepoError::Invalid(format!("no such room: {room}")));
+            }
+        }
+        tx.commit().await?;
+        self.get(id).await
+    }
+
+    #[instrument(skip(self))]
+    pub async fn list_rooms(&self) -> Result<Vec<Room>> {
+        let rows: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT id, name, icon FROM rooms ORDER BY name COLLATE NOCASE, id")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name, icon)| Room { id, name, icon })
+            .collect())
+    }
+
+    /// Create a room if it has no id, or else change its name and icon.
+    #[instrument(skip(self))]
+    pub async fn upsert_room(&self, mut room: Room) -> Result<Room> {
+        room.name = room.name.trim().to_owned();
+        if room.name.is_empty() || room.name.chars().count() > 40 {
+            return Err(RepoError::Invalid("a room name has 1-40 characters".into()));
+        }
+        if !room.id.is_empty() {
+            let changed = sqlx::query("UPDATE rooms SET name = ?, icon = ? WHERE id = ?")
+                .bind(&room.name)
+                .bind(&room.icon)
+                .bind(&room.id)
+                .execute(&self.pool)
+                .await?
+                .rows_affected();
+            return if changed == 0 {
+                Err(RepoError::NotFound(format!("room {}", room.id)))
+            } else {
+                Ok(room)
+            };
+        }
+        let slug = slug(&room.name);
+        for n in 1..100 {
+            room.id = if n == 1 {
+                slug.clone()
+            } else {
+                format!("{slug}-{n}")
+            };
+            let added =
+                sqlx::query("INSERT OR IGNORE INTO rooms (id, name, icon) VALUES (?, ?, ?)")
+                    .bind(&room.id)
+                    .bind(&room.name)
+                    .bind(&room.icon)
+                    .execute(&self.pool)
+                    .await?
+                    .rows_affected();
+            if added > 0 {
+                return Ok(room);
+            }
+        }
+        Err(RepoError::Invalid("too many rooms with that name".into()))
+    }
+
+    #[instrument(skip(self))]
+    pub async fn delete_room(&self, id: &str) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM device_rooms WHERE room = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let deleted = sqlx::query("DELETE FROM rooms WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        tx.commit().await?;
+        Ok(deleted > 0)
+    }
 }
 
 // ------------ helpers ------------
+
+/// `Børneværelse 2` → `boernevaerelse-2`. Room ids name files, so nothing but
+/// a-z, 0-9 and - gets in.
+fn slug(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.to_lowercase().chars() {
+        match c {
+            'a'..='z' | '0'..='9' => slug.push(c),
+            'æ' | 'ä' => slug.push_str("ae"),
+            'ø' | 'ö' => slug.push_str("oe"),
+            'å' => slug.push_str("aa"),
+            'ü' => slug.push_str("ue"),
+            'é' | 'è' | 'ê' => slug.push('e'),
+            _ if !slug.is_empty() && !slug.ends_with('-') => slug.push('-'),
+            _ => {}
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() { "room" } else { slug }.to_owned()
+}
 
 fn device_id(d: &Device) -> String {
     d.id.as_ref().map(|u| u.value.clone()).unwrap_or_default()
@@ -399,4 +525,22 @@ fn row_to_entity(row: &sqlx::sqlite::SqliteRow) -> Result<Entity> {
         device_class: row.try_get("device_class")?,
         meta: meta.into_iter().collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slug;
+
+    #[test]
+    fn room_ids_are_safe_file_names() {
+        for (name, id) in [
+            ("Stue", "stue"),
+            ("Børneværelse 2", "boernevaerelse-2"),
+            ("Gang (øverst)", "gang-oeverst"),
+            ("../../etc", "etc"),
+            ("客厅", "room"),
+        ] {
+            assert_eq!(slug(name), id);
+        }
+    }
 }
