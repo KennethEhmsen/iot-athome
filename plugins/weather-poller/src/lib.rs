@@ -43,7 +43,10 @@ impl Guest for Component {
         let req = net::HttpRequest {
             method: "GET".to_string(),
             url: DEMO_URL.to_string(),
-            headers: vec![("user-agent".to_string(), "iot-athome-weather-poller/0.0".to_string())],
+            headers: vec![(
+                "user-agent".to_string(),
+                "iot-athome-weather-poller/0.0".to_string(),
+            )],
             body: None,
         };
 

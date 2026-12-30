@@ -17,11 +17,7 @@ impl Guest for Component {
         Ok(())
     }
 
-    fn on_message(
-        subject: String,
-        iot_type: String,
-        payload: Payload,
-    ) -> Result<(), PluginError> {
+    fn on_message(subject: String, iot_type: String, payload: Payload) -> Result<(), PluginError> {
         log::emit(
             log::Level::Debug,
             "demo-echo",
