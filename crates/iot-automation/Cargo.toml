@@ -60,4 +60,3 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile = "3.14"
-chrono-tz = "0.10"

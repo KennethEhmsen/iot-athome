@@ -859,6 +859,7 @@ fn log_error<T>(result: crate::store::Result<T>) -> Option<T> {
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::time::copenhagen::Copenhagen;
     use std::path::Path;
     use std::sync::Mutex;
 
@@ -887,7 +888,7 @@ mod tests {
 
     /// A house whose clock only moves when told to.
     struct House {
-        core: Core<Spy, chrono_tz::Tz>,
+        core: Core<Spy, Copenhagen>,
         spy: Spy,
         now: DateTime<Utc>,
         rules: Vec<Rule>,
@@ -922,13 +923,13 @@ mod tests {
             rules: &[Rule],
             known: &[(String, Value)],
             now: DateTime<Utc>,
-        ) -> Core<Spy, chrono_tz::Tz> {
+        ) -> Core<Spy, Copenhagen> {
             let store = Store::open(&db.join("a.db")).await.unwrap();
             let copenhagen = Location {
                 latitude: 55.68,
                 longitude: 12.57,
             };
-            let tz = chrono_tz::Europe::Copenhagen;
+            let tz = Copenhagen;
             let mut core = Core::new(spy.clone(), tz, Some(copenhagen), store, None)
                 .await
                 .unwrap();

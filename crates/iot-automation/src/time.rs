@@ -229,11 +229,73 @@ pub fn next_sun_event(
     None
 }
 
+/// A time zone with summer time that doesn't depend on the machine.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub mod copenhagen {
+    use chrono::{
+        Datelike as _, FixedOffset, MappedLocalTime, NaiveDate, NaiveDateTime, TimeDelta, TimeZone,
+        Weekday,
+    };
+
+    #[derive(Clone, Copy, Debug)]
+    pub struct Copenhagen;
+
+    fn hours(h: i32) -> FixedOffset {
+        FixedOffset::east_opt(h * 3600).unwrap()
+    }
+
+    /// Summer time changes at 01:00 UTC on the month's last Sunday.
+    fn change(year: i32, month: u32) -> NaiveDateTime {
+        let last = NaiveDate::from_ymd_opt(year, month, 31).unwrap();
+        let sunday = last.week(Weekday::Sun).first_day();
+        sunday.and_hms_opt(1, 0, 0).unwrap()
+    }
+
+    impl TimeZone for Copenhagen {
+        type Offset = FixedOffset;
+
+        fn from_offset(_: &FixedOffset) -> Self {
+            Self
+        }
+
+        fn offset_from_local_date(&self, local: &NaiveDate) -> MappedLocalTime<FixedOffset> {
+            self.offset_from_local_datetime(&local.and_hms_opt(12, 0, 0).unwrap())
+        }
+
+        fn offset_from_local_datetime(
+            &self,
+            local: &NaiveDateTime,
+        ) -> MappedLocalTime<FixedOffset> {
+            // Right if reading `local` in that offset gives it back.
+            let fits = |h: i32| {
+                let utc = *local - TimeDelta::hours(h.into());
+                self.offset_from_utc_datetime(&utc) == hours(h)
+            };
+            match (fits(2), fits(1)) {
+                (true, true) => MappedLocalTime::Ambiguous(hours(2), hours(1)),
+                (true, false) => MappedLocalTime::Single(hours(2)),
+                (false, true) => MappedLocalTime::Single(hours(1)),
+                (false, false) => MappedLocalTime::None,
+            }
+        }
+
+        fn offset_from_utc_date(&self, utc: &NaiveDate) -> FixedOffset {
+            self.offset_from_utc_datetime(&utc.and_hms_opt(12, 0, 0).unwrap())
+        }
+
+        fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> FixedOffset {
+            let summer = change(utc.year(), 3)..change(utc.year(), 10);
+            hours(if summer.contains(utc) { 2 } else { 1 })
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use super::copenhagen::Copenhagen;
     use super::*;
-    use chrono_tz::Europe::Copenhagen;
 
     fn utc(s: &str) -> DateTime<Utc> {
         s.parse().unwrap()
