@@ -15,6 +15,10 @@ export function entityIcon(key: string, value?: unknown): IconName | null {
       return "temperature";
     case "humidity":
       return "humidity";
+    case "cloud_cover":
+      return "cloud";
+    case "wind_speed":
+      return "airflow";
     case "motion":
     case "occupancy":
       return "motion";

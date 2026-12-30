@@ -71,3 +71,13 @@ wit_bindgen::generate!({
 // here — its tonic / socket2 transitive deps don't target wasm32-wasip2.
 // Plugins that need Protobuf encoding depend on `prost` directly.
 pub use iot_core::DEVICE_SCHEMA_VERSION;
+
+/// `on_message` subject of a timer tick, for plugins whose manifest has a
+/// `schedule`.
+pub const TIMER_SUBJECT: &str = "host.timer";
+
+/// One of this plugin's settings from the host's `plugin_config`, or `None`
+/// when it isn't set. Keys are case-insensitive.
+pub fn setting(key: &str) -> Option<String> {
+    std::env::var(format!("PLUGIN_{}", key.to_ascii_uppercase())).ok()
+}

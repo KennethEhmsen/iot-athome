@@ -1,77 +1,100 @@
-//! Weather poller — demo plugin for the ABI 1.4.0 net.http capability.
+//! Weather plugin: current weather for one location from Open-Meteo.
 //!
-//! Scaffold-only smoke test at this version: `init()` issues one
-//! `net::http` GET against Open-Meteo's forecast endpoint and logs
-//! the status + body length. Verifies the capability path works
-//! end-to-end without committing to a full poller / scheduler /
-//! translator stack.
+//! The manifest's `schedule` makes the host call `on_message` with
+//! `TIMER_SUBJECT`. Each tick is one request and one `EntityState` per value
+//! on `device.weather.<name>.<entity>.state`. The registry registers the
+//! device the first time it sees it.
 //!
-//! Reference for future HTTP-poll integrations (Tibber, Octopus
-//! Agile, calendar feeds, ntfy.sh, Pushover, weather-from-other-
-//! providers). They follow the same shape:
-//!
-//!   1. Manifest declares `capabilities.net.outbound` URL prefixes.
-//!   2. Plugin builds an `HttpRequest` and calls `net::http(req)`.
-//!   3. Host's URL-prefix check enforces the manifest allow-list
-//!      with a path/query boundary safety property
-//!      (`acme.com` does NOT authorise `acme.com.evil.example`).
-//!   4. Plugin translates the response body into canonical
-//!      `iot.device.v1.EntityState` protobufs and publishes on the
-//!      bus. (Translator lands in a follow-up.)
+//! A failed tick returns an error, which the host logs. The next tick tries
+//! again.
 
 #![forbid(unsafe_code)]
 
+mod forecast;
+
 use iot_plugin_sdk_rust::exports::iot::plugin_host::runtime::{Guest, Payload, PluginError};
-use iot_plugin_sdk_rust::iot::plugin_host::{log, net};
+use iot_plugin_sdk_rust::iot::plugin_host::{bus, log, net};
+use iot_plugin_sdk_rust::{setting, DEVICE_SCHEMA_VERSION, TIMER_SUBJECT};
+use iot_proto_core::iot::device::v1::EntityState;
+use iot_proto_core::Ulid;
+use prost::Message as _;
+
+use forecast::Location;
+
+const TARGET: &str = "weather-poller";
 
 struct Component;
 
-/// Open-Meteo demo URL — Berlin's lat/lon, current temperature only.
-/// The full poller would parameterise location + metrics from the
-/// manifest's plugin_config (a future schema field) or a bus
-/// subscription on `cmd.weather.>`.
-const DEMO_URL: &str =
-    "https://api.open-meteo.com/v1/forecast?latitude=52.52&longitude=13.41&current=temperature_2m";
+fn error(code: &str, message: String) -> PluginError {
+    PluginError {
+        code: code.to_owned(),
+        message,
+    }
+}
+
+fn poll() -> Result<(), PluginError> {
+    let location =
+        Location::from_settings(setting).map_err(|e| error("weather.config_invalid", e))?;
+    let api_url = setting("api_url").unwrap_or_else(|| forecast::DEFAULT_API_URL.to_owned());
+    let response = net::http(&net::HttpRequest {
+        method: "GET".to_owned(),
+        url: location.url(&api_url),
+        headers: vec![("user-agent".to_owned(), "iot-athome-weather".to_owned())],
+        body: None,
+    })?;
+    if response.status != 200 {
+        let reason = forecast::error_reason(&response.body).unwrap_or_default();
+        return Err(error(
+            "weather.http_status",
+            format!("status {} {reason}", response.status),
+        ));
+    }
+    let current = forecast::parse(&response.body).map_err(|e| error("weather.bad_response", e))?;
+
+    for (entity, value) in &current.values {
+        let state = EntityState {
+            device_id: Some(Ulid {
+                value: location.name.clone(),
+            }),
+            entity_id: Some(Ulid {
+                value: format!("{}::{entity}", location.name),
+            }),
+            value: Some(prost_types::Value {
+                kind: Some(prost_types::value::Kind::NumberValue(*value)),
+            }),
+            at: Some(prost_types::Timestamp {
+                seconds: current.time,
+                nanos: 0,
+            }),
+            schema_version: DEVICE_SCHEMA_VERSION,
+        };
+        bus::publish(
+            &format!("device.weather.{}.{entity}.state", location.name),
+            "iot.device.v1.EntityState",
+            &state.encode_to_vec(),
+        )?;
+    }
+    log::emit(
+        log::Level::Info,
+        TARGET,
+        &format!("published {} values", current.values.len()),
+    );
+    Ok(())
+}
 
 impl Guest for Component {
     fn init() -> Result<(), PluginError> {
-        log::emit(log::Level::Info, "weather-poller", "init (scaffold)");
-
-        // One smoke-test fetch. Real poller would tokio-spawn an
-        // interval timer; the SDK doesn't expose timers yet (1.5+
-        // territory), so init-only is the credible smoke test.
-        let req = net::HttpRequest {
-            method: "GET".to_string(),
-            url: DEMO_URL.to_string(),
-            headers: vec![("user-agent".to_string(), "iot-athome-weather-poller/0.0".to_string())],
-            body: None,
-        };
-
-        match net::http(&req) {
-            Ok(resp) => log::emit(
-                log::Level::Info,
-                "weather-poller",
-                &format!(
-                    "open-meteo ok: status={} bytes={}",
-                    resp.status,
-                    resp.body.len()
-                ),
-            ),
-            Err(e) => log::emit(
-                log::Level::Warn,
-                "weather-poller",
-                &format!("open-meteo failed: {}: {}", e.code, e.message),
-            ),
-        }
         Ok(())
     }
 
-    /// Bus / MQTT callbacks unused — this plugin polls only.
     fn on_message(
-        _subject: String,
+        subject: String,
         _iot_type: String,
         _payload: Payload,
     ) -> Result<(), PluginError> {
+        if subject == TIMER_SUBJECT {
+            poll()?;
+        }
         Ok(())
     }
 

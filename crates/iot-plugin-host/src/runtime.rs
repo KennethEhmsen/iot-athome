@@ -24,9 +24,11 @@
 //! or writes the `.dead-lettered` marker.
 
 use std::fmt;
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio::time::{interval, MissedTickBehavior};
 use wasmtime::Store;
 
 use crate::component::{Plugin, PluginState};
@@ -115,6 +117,12 @@ const MAILBOX_DEPTH: usize = 64;
 /// M5a W3 closes that.
 pub const DEFAULT_FUEL_PER_CALL: u64 = 10_000_000;
 
+/// Subject of the `on-message` call a plugin with a `schedule` gets per tick.
+///
+/// The payload and type are empty. It never travels on the bus, and subjects from the bus reach a plugin only if its manifest declares them, so
+/// a plugin that doesn't declare this one knows the call came from the host.
+pub const TIMER_SUBJECT: &str = "host.timer";
+
 /// Spawn a tokio task that owns `store` + `plugin` and runs the command
 /// loop. Returns immediately with a handle; the caller (supervisor)
 /// awaits `handle.join` to learn the outcome.
@@ -123,6 +131,9 @@ pub const DEFAULT_FUEL_PER_CALL: u64 = 10_000_000;
 /// before each guest invocation (`init`, `on_message`,
 /// `on_mqtt_message`). Pass [`DEFAULT_FUEL_PER_CALL`] when the
 /// manifest doesn't supply a value.
+///
+/// `every` is the manifest's `schedule`: the first tick comes right after
+/// `init`, the next ones at that interval.
 ///
 /// Side effect: injects the newly-minted `tx` into `store.data_mut()`
 /// so the plugin's in-task `mqtt::Host::subscribe` impl can register
@@ -133,6 +144,7 @@ pub fn spawn_plugin_task(
     mut store: Store<PluginState>,
     plugin: Plugin,
     fuel_per_call: u64,
+    every: Option<Duration>,
 ) -> PluginHandle {
     let (tx, rx) = mpsc::channel(MAILBOX_DEPTH);
     // Give the plugin access to its own mailbox before init() can
@@ -141,7 +153,7 @@ pub fn spawn_plugin_task(
 
     let id_for_task = id.clone();
     let join = tokio::spawn(async move {
-        run_plugin_task(id_for_task, store, plugin, rx, fuel_per_call).await
+        run_plugin_task(id_for_task, store, plugin, rx, fuel_per_call, every).await
     });
     PluginHandle { id, tx, join }
 }
@@ -179,6 +191,7 @@ async fn run_plugin_task(
     plugin: Plugin,
     mut rx: mpsc::Receiver<PluginCommand>,
     fuel_per_call: u64,
+    every: Option<Duration>,
 ) -> Result<(), CrashReason> {
     // 1. init — this is the primary "did the plugin come up?" signal.
     refuel(&mut store, &id, fuel_per_call);
@@ -200,7 +213,30 @@ async fn run_plugin_task(
     // 2. command loop. Receiver closing means every sender was dropped
     // — treat as a clean shutdown (the supervisor itself dropped the
     // tx before awaiting the join).
-    while let Some(cmd) = rx.recv().await {
+    let mut timer = every.map(|period| {
+        let mut timer = interval(period);
+        // After a slow call or a sleeping computer: one tick, not a burst.
+        timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        timer
+    });
+    loop {
+        let tick = async {
+            match timer.as_mut() {
+                Some(timer) => timer.tick().await,
+                None => std::future::pending().await,
+            }
+        };
+        let cmd = tokio::select! {
+            cmd = rx.recv() => match cmd {
+                Some(cmd) => cmd,
+                None => break,
+            },
+            _ = tick => PluginCommand::OnBusMessage {
+                subject: TIMER_SUBJECT.to_owned(),
+                iot_type: String::new(),
+                payload: Vec::new(),
+            },
+        };
         match cmd {
             PluginCommand::Shutdown => {
                 tracing::info!(plugin = %id, "shutdown command");

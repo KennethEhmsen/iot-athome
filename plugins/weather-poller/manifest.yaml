@@ -1,22 +1,15 @@
-# IoT-AtHome weather poller — demo plugin for the ABI 1.4.0 net.http
-# capability. Polls Open-Meteo (free, no API key, public weather data)
-# and publishes one EntityState per metric on
-# `device.weather.<location>.<entity>.state`.
+# Weather for the house, from Open-Meteo (free, no API key).
 #
-# Scaffold-only at v0.5.0-m5a (post-tag): init() proves the net.http
-# capability works end-to-end against Open-Meteo; the full poller +
-# scheduler land in a follow-up commit. This is the canonical "show
-# what a net.outbound plugin looks like" reference for future
-# integrations (Tibber, Octopus Agile, calendar feeds, ntfy.sh, etc.).
+# Publishes one EntityState per value on `device.weather.<name>.<entity>.state`.
+# Set the location in the plugin host's config, see README.md.
 
 schema_version: 1
 id: weather-poller
-name: Weather Poller (demo)
-version: 0.0.0-scaffold
+name: Weather
+version: 0.1.0
 description: >
-  Demo plugin exercising the ABI 1.4.0 net.http capability against
-  Open-Meteo (free public weather API). Reference shape for future
-  HTTP-poll integrations. Not feature-complete; init-only smoke test.
+  Current weather for one location from Open-Meteo: temperature, humidity,
+  pressure, wind speed, precipitation and cloud cover.
 authors: ["IoT-AtHome"]
 license: "Apache-2.0 OR MIT"
 
@@ -32,10 +25,11 @@ capabilities:
       - "device.weather.>"
   net:
     outbound:
-      # Open-Meteo's forecast endpoint. Path-or-query boundary check
-      # in the host means this allows /v1/forecast?... but blocks
-      # api.open-meteo.com.evil.example/whatever.
-      - "https://api.open-meteo.com"
+      - "https://api.open-meteo.com/v1/forecast"
+
+# Open-Meteo has new values every 15 minutes.
+schedule:
+  interval_seconds: 600
 
 resources:
   memory_mb_max: 32
