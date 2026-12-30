@@ -29,17 +29,20 @@ export interface StreamClient {
  * Open a reconnecting WebSocket to `/stream?topics=<filter>`. Reconnects
  * with linear back-off (capped at 10 s) on close or error.
  *
- * `token` is appended as `?token=<jwt>` because browsers can't set an
- * `Authorization` header on a WebSocket handshake.
+ * `getToken` is asked on every connect: the gateway closes the socket when its
+ * token expires. The token is appended as `?token=<jwt>` because browsers can't
+ * set an `Authorization` header on a WebSocket handshake.
  */
-export function openStream(topics = "device.>", token?: string | null): StreamClient {
+export function openStream(
+  topics = "device.>",
+  getToken?: () => Promise<string | null>,
+): StreamClient {
   const base =
     (location.protocol === "https:" ? "wss:" : "ws:") +
     "//" +
     location.host +
     "/stream?topics=" +
     encodeURIComponent(topics);
-  const url = token ? `${base}&token=${encodeURIComponent(token)}` : base;
 
   const eventHandlers: Array<(e: StreamEvent) => void> = [];
   const statusHandlers: Array<(s: StreamStatus) => void> = [];
@@ -49,10 +52,12 @@ export function openStream(topics = "device.>", token?: string | null): StreamCl
 
   const setStatus = (s: StreamStatus) => statusHandlers.forEach((fn) => fn(s));
 
-  const connect = () => {
+  const connect = async () => {
     if (closed) return;
     setStatus("connecting");
-    ws = new WebSocket(url);
+    const token = await getToken?.().catch(() => null);
+    if (closed) return;
+    ws = new WebSocket(token ? `${base}&token=${encodeURIComponent(token)}` : base);
     ws.onopen = () => {
       attempt = 0;
       setStatus("open");
@@ -69,13 +74,13 @@ export function openStream(topics = "device.>", token?: string | null): StreamCl
       if (closed) return;
       const delay = Math.min(10_000, 500 * ++attempt);
       setStatus("closed");
-      setTimeout(connect, delay);
+      setTimeout(() => void connect(), delay);
     };
+    // An error is always followed by a close; handling both would open two sockets.
     ws.onclose = schedule;
-    ws.onerror = schedule;
   };
 
-  connect();
+  void connect();
 
   return {
     close() {

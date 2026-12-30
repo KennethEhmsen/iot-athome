@@ -10,6 +10,7 @@ A snapshot, not a source of truth: the code, the ADRs and the milestone plans wi
 |---|---|
 | Dev stack | NATS, Mosquitto and Envoy start and are tested. NATS did not start between M5a and December 2026 ([ADR-0016](adr/0016-nats-service-credentials.md)). |
 | Bus security | mTLS plus a 90-day JWT per service and per plugin, each limited to its own subjects. Creds are renewed automatically. |
+| Login | The panel and the gateway's API require a sign-in through Keycloak ([ADR-0017](adr/0017-panel-login.md)). Everyone who can sign in can do everything. |
 | Device state | A plugin publishes state, the registry registers the device, and the gateway streams it to the panel. The last known state survives a panel reload. |
 | Device control | On, off and toggle for Zigbee, from a rule, `iot-voice send` or the panel's switch (on/off) to `zigbee2mqtt/<name>/set`. Brightness and colour from a rule or the panel's sliders. **Tested with a simulated bulb, not yet with a real one.** |
 | Rules | YAML with CEL conditions, triggered by device state or voice intents. Read once at startup. |
@@ -31,6 +32,8 @@ A snapshot, not a source of truth: the code, the ADRs and the milestone plans wi
 ## Known gaps
 
 - Commands from the panel are in the gateway's log, but not in the audit log.
+- The gateway ignores roles, so a guest account would not be read-only.
+- Keycloak and the panel answer on the PC they run on only. Phones and tablets need HTTPS and a name the whole network knows.
 - No white tone (colour temperature) and no scenes.
 - `iot-automation` reads its rules only at startup.
 - A Zigbee device with capital letters in its name can be controlled only after it has reported once.

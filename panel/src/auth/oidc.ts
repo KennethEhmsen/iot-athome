@@ -5,8 +5,8 @@ import { UserManager, WebStorageStateStore, type User } from "oidc-client-ts";
  *   VITE_OIDC_AUTHORITY   e.g. http://localhost:8080/realms/iotathome
  *   VITE_OIDC_CLIENT_ID   e.g. iot-panel
  *
- * When `VITE_OIDC_AUTHORITY` is absent the panel assumes the gateway is
- * running in dev-mode (no auth) and short-circuits the login flow.
+ * When `VITE_OIDC_AUTHORITY` is absent the panel has no login, which works
+ * only against a gateway running with `allow_anonymous`.
  */
 
 const AUTHORITY = import.meta.env.VITE_OIDC_AUTHORITY as string | undefined;
@@ -19,7 +19,6 @@ export const userManager: UserManager | null = AUTHORITY
       authority: AUTHORITY,
       client_id: CLIENT_ID,
       redirect_uri: `${location.origin}/callback`,
-      silent_redirect_uri: `${location.origin}/silent-renew.html`,
       post_logout_redirect_uri: location.origin,
       response_type: "code",
       scope: "openid profile email",
@@ -29,27 +28,45 @@ export const userManager: UserManager | null = AUTHORITY
     })
   : null;
 
+/** The signed-in user. A token that ran out while the panel was closed is renewed. */
 export async function currentUser(): Promise<User | null> {
   if (!userManager) return null;
-  return userManager.getUser();
+  const user = await userManager.getUser();
+  if (!user?.expired) return user;
+  try {
+    return user.refresh_token ? await userManager.signinSilent() : null;
+  } catch {
+    return null; // the session is over: sign in again
+  }
 }
 
 export async function signIn(): Promise<void> {
   if (!userManager) return;
-  await userManager.signinRedirect();
+  await userManager.signinRedirect({ state: location.pathname });
 }
 
-export async function completeSignIn(): Promise<User | null> {
-  if (!userManager) return null;
-  return userManager.signinRedirectCallback();
+let completing: Promise<string> | undefined;
+
+/**
+ * Finish the redirect flow; resolves to the page the user came from. The code
+ * in the URL works once, so repeated calls share one exchange.
+ */
+export function completeSignIn(): Promise<string> {
+  if (!userManager) return Promise.resolve("/");
+  completing ??= userManager
+    .signinRedirectCallback()
+    .then((u) => (typeof u.state === "string" ? u.state : "/"));
+  return completing;
 }
 
 export async function signOut(): Promise<void> {
   if (!userManager) return;
+  // The service worker's copy of the device list must not outlive the login.
+  if ("caches" in window) await caches.delete("api-devices");
   await userManager.signoutRedirect();
 }
 
 export async function getAccessToken(): Promise<string | null> {
-  const u = await currentUser();
-  return u?.access_token ?? null;
+  const u = await userManager?.getUser();
+  return u && !u.expired ? u.access_token : null;
 }

@@ -12,14 +12,21 @@ export default function Callback() {
 
   useEffect(() => {
     completeSignIn()
-      .then(() => navigate("/", { replace: true }))
+      .then((page) => navigate(page, { replace: true }))
       .catch((e: unknown) => setErr(e instanceof Error ? e.message : String(e)));
   }, [navigate]);
 
   return (
     <section className="space-y-3">
       <h2 className="text-2xl font-semibold">Signing in&hellip;</h2>
-      {err && <p className="text-rose-400 text-sm">Sign-in failed: {err}</p>}
+      {err && (
+        <p className="text-rose-400 text-sm">
+          Sign-in failed: {err}.{" "}
+          <a href="/" className="underline">
+            Try again
+          </a>
+        </p>
+      )}
     </section>
   );
 }

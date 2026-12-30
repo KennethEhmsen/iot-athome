@@ -8,7 +8,10 @@
 //!   value as native JSON (`value` field) + the device/entity ULIDs.
 //! * Anything else falls through as `payload_b64` for the curious.
 //!
-//! W3a: no auth; W3b layers OIDC bearer validation on top.
+//! With login on, the socket lives only as long as the token it was opened
+//! with. The panel reconnects with a renewed one.
+
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
@@ -51,6 +54,7 @@ pub async fn stream_handler(
     // Auth: when OIDC is configured we REQUIRE a token= query param. Bearer
     // header isn't settable on WS handshakes in browsers, so query is the
     // canonical place.
+    let mut expires_in = None;
     if let Some(verifier) = state.verifier.as_ref() {
         let Some(token) = &q.token else {
             return (
@@ -59,12 +63,32 @@ pub async fn stream_handler(
             )
                 .into_response();
         };
-        if let Err(e) = verifier.verify(token).await {
-            warn!(error = %e, "ws token rejected");
-            return (axum::http::StatusCode::UNAUTHORIZED, "invalid token").into_response();
+        match verifier.verify(token).await {
+            Ok(claims) => expires_in = Some(time_left(claims.exp)),
+            Err(e) => {
+                warn!(error = %e, "ws token rejected");
+                return (axum::http::StatusCode::UNAUTHORIZED, "invalid token").into_response();
+            }
         }
     }
-    ws.on_upgrade(move |socket| handle_socket(socket, q.topics, state))
+    ws.on_upgrade(move |socket| async move {
+        let session = handle_socket(socket, q.topics, state);
+        match expires_in {
+            // Dropping the session closes the socket.
+            Some(left) => {
+                if tokio::time::timeout(left, session).await.is_err() {
+                    debug!("token expired, ws closed");
+                }
+            }
+            None => session.await,
+        }
+    })
+}
+
+/// Time until a token's `exp` (Unix seconds); zero once it has passed.
+fn time_left(exp: i64) -> Duration {
+    let secs = exp.saturating_sub(chrono::Utc::now().timestamp());
+    Duration::from_secs(u64::try_from(secs).unwrap_or(0))
 }
 
 /// Send a JSON string as a text WS frame. axum 0.8 wraps text in `Utf8Bytes`.

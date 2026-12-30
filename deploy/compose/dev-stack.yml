@@ -83,11 +83,14 @@ services:
     # on first boot. Subsequent boots ignore the files unless the realm is
     # absent (survives container restarts; reset via `just dev-nuke`).
     command: ["start-dev", "--hostname=localhost", "--http-port=8080", "--import-realm"]
+    # KC_BOOTSTRAP_ADMIN_PASSWORD and IOT_DEV_PASSWORD (for the realm's users),
+    # random per checkout. Written by tools/devcerts/mint.sh.
+    env_file: ../../tools/devcerts/generated/keycloak/keycloak.env
     environment:
-      KEYCLOAK_ADMIN: admin
-      KEYCLOAK_ADMIN_PASSWORD: admin   # DEV ONLY; see ADR-0006
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+    # This machine only: whoever reaches the admin console controls every login.
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - keycloak-data:/opt/keycloak/data
       - ./keycloak/realms:/opt/keycloak/data/import:ro

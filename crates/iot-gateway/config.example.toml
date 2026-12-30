@@ -4,3 +4,15 @@ config_version = 1
 
 # Gateway business-logic listener (Envoy proxies here).
 listen = "127.0.0.1:8081"
+
+# Run without login when there is no [oidc] section. Anyone who can reach the
+# gateway can then read and switch every device.
+allow_anonymous = false
+
+# Login. Required: the gateway refuses to start without it, unless
+# allow_anonymous is true. Tokens must be RS256, issued by issuer_url and
+# meant for `audience`. See ADR-0017.
+[oidc]
+issuer_url = "http://localhost:8080/realms/iotathome"
+audience = "iot-gateway"
+jwks_cache_secs = 300

@@ -2842,6 +2842,7 @@ dependencies = [
  "prost 0.13.5",
  "prost-types",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "thiserror 2.0.18",

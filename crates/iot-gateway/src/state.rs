@@ -54,7 +54,7 @@ pub fn inject_traceparent(mut req: Request<()>) -> Result<Request<()>, Status> {
 pub struct AppState {
     pub registry_client: RegistryClient,
     pub bus: Option<Bus>,
-    /// OIDC bearer verifier. `None` = dev mode (auth disabled).
+    /// OIDC bearer verifier. `None` = `allow_anonymous`.
     pub verifier: Option<Verifier>,
     /// Optional long-term history backend (M5a W4.1). When set, the
     /// `GET /api/v1/devices/{id}/history` endpoint serves rows from

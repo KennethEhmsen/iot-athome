@@ -85,6 +85,7 @@ Follow the message from left to right and find where it stops.
 
 | Check | If it fails |
 |---|---|
+| `var/iot-gateway.log` shows `login required` and `listening` | The gateway needs its login settings. Start it with `tools/run-dev.sh`. |
 | `iotctl ping` | `docker logs iot-nats`. After an update from before ADR-0016, run `./tools/devcerts/mint.sh` again. |
 | `var/iot-automation.log` shows `"loaded":1` | The rule isn't in `var/rules`. The engine reads rules only at startup. |
 | `var/iot-plugin-host.log` shows `bus subscription active` | The plugin isn't in `var/plugins`, or it was dead-lettered. Reinstall with `--force`. |

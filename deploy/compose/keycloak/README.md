@@ -8,16 +8,20 @@ Imports the `iotathome` realm on first boot via `--import-realm`.
 |---|---|
 | Realm | `iotathome` |
 | URL | `http://localhost:8080/realms/iotathome` |
-| Admin console | `http://localhost:8080/` (admin / admin) |
+| Admin console | `http://localhost:8080/` (`admin`, password `KC_BOOTSTRAP_ADMIN_PASSWORD`) |
 | Password policy | 12+ chars, 1 digit, 1 upper, 1 special, not-username |
 | Realm roles | `iot-admin`, `iot-operator`, `iot-user`, `iot-guest` |
 | Groups | `Administrators`, `Operators`, `Household` |
-| Seeded users | `admin`, `operator`, `user` — all with password `DevPass!234` |
+| Seeded users | `admin`, `operator`, `user` — all with password `IOT_DEV_PASSWORD` |
+
+Both passwords are random per checkout. `tools/devcerts/mint.sh` writes them to `tools/devcerts/generated/keycloak/keycloak.env`. Keycloak reads them only when it creates the accounts; after that, change a password in the [account page](http://localhost:8080/realms/iotathome/account).
+
+Its port answers on this machine only (`127.0.0.1:8080`). Envoy passes `/realms/` on, but not the admin console.
 
 ## OIDC clients
 
-- **iot-panel** — public client (PWA), PKCE S256, redirect URIs cover `localhost:5173` (Vite dev), `localhost:8443` (Envoy), and `panel.iot.local`.
-- **iot-gateway** — bearer-only resource server used by `iot-gateway` to verify tokens.
+- **iot-panel** — public client (PWA), PKCE S256, redirect URIs cover `localhost:5173` and `127.0.0.1:5173` (Vite dev), `localhost:8443` (Envoy), and `panel.iot.local`.
+- **iot-gateway** — bearer-only resource server the audience `iot-gateway` expects. A mapper on `iot-panel` puts it in the panel's tokens.
 - **iot-cli** — public native client with PKCE; loopback redirect for `iotctl login`.
 
 ## Reset
