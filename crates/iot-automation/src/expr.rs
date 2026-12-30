@@ -18,7 +18,7 @@
 //! let yes = expr::eval_bool(&expr, &serde_json::json!({"value": 30, "unit": "C"}))?;
 //! ```
 //!
-//! The root binding is still `payload` (a `serde_json::Value`); the
+//! The root bindings are `payload`, `now` and the rule's inputs; `payload` is the one the
 //! engine builds the JSON object from the bus message's protobuf
 //! decode, and the CLI's `iotctl rule test` builds it from the
 //! synthetic JSON the operator typed.
@@ -145,25 +145,72 @@ pub fn parse(src: &str) -> Result<Expr, ExprError> {
     })
 }
 
-/// Evaluate a parsed expression against a `serde_json::Value` payload,
-/// coerce the result to `bool`.
+/// Time of day where the engine runs, as `now` in a rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    pub hour: u32,
+    pub minute: u32,
+}
+
+impl LocalTime {
+    #[must_use]
+    pub fn now() -> Self {
+        use chrono::Timelike as _;
+        let now = chrono::Local::now();
+        Self {
+            hour: now.hour(),
+            minute: now.minute(),
+        }
+    }
+}
+
+/// The variables a rule's `when` can use.
+#[derive(Debug, Clone)]
+pub struct Vars {
+    /// The message that woke the rule.
+    pub payload: serde_json::Value,
+    /// Last known payload of each of the rule's inputs, by name.
+    pub inputs: serde_json::Map<String, serde_json::Value>,
+    pub now: LocalTime,
+}
+
+impl Vars {
+    /// Only a payload, at the current time.
+    #[must_use]
+    pub fn from_payload(payload: serde_json::Value) -> Self {
+        Self {
+            payload,
+            inputs: serde_json::Map::new(),
+            now: LocalTime::now(),
+        }
+    }
+}
+
+/// Evaluate a parsed expression and coerce the result to `bool`.
 ///
-/// The payload is exposed under the variable name `payload` — same as
-/// the M3 hand-roll. Path lookups (`payload.foo.bar`) resolve via
-/// CEL's field selection.
+/// `payload` and `now` are exposed under those names, inputs under their
+/// own. Path lookups
+/// (`payload.foo.bar`) resolve via CEL's field selection.
 ///
 /// # Errors
 /// * [`ExprError::Runtime`] when CEL evaluation fails (a path goes
 ///   through a non-object, a function isn't found, etc.).
 /// * [`ExprError::Runtime`] when the program evaluates to a non-bool
 ///   value (e.g. someone wrote `payload.value` and forgot the `> 0`).
-pub fn eval_bool(expr: &Expr, payload: &serde_json::Value) -> Result<bool, ExprError> {
+pub fn eval_bool(expr: &Expr, vars: &Vars) -> Result<bool, ExprError> {
     use cel_interpreter::{Context, Value};
 
-    let value = json_to_cel(payload);
+    let now = serde_json::json!({ "hour": vars.now.hour, "minute": vars.now.minute });
     let mut ctx = Context::default();
-    ctx.add_variable("payload", value)
-        .map_err(|e| ExprError::Runtime(format!("bind payload: {e}")))?;
+    let built_in = [("payload", &vars.payload), ("now", &now)];
+    let inputs = vars
+        .inputs
+        .iter()
+        .map(|(name, value)| (name.as_str(), value));
+    for (name, value) in inputs.chain(built_in) {
+        ctx.add_variable(name, json_to_cel(value))
+            .map_err(|e| ExprError::Runtime(format!("bind {name}: {e}")))?;
+    }
 
     let result = expr
         .program
@@ -202,16 +249,10 @@ pub fn eval_bool(expr: &Expr, payload: &serde_json::Value) -> Result<bool, ExprE
 /// (e.g. on a malformed AST that escaped the parser's checks), the
 /// resulting `JoinError` is mapped to `ExprError::Runtime` rather
 /// than propagating.
-pub async fn eval_bool_with_timeout(
-    expr: &Expr,
-    payload: &serde_json::Value,
-) -> Result<bool, ExprError> {
-    // Clone the inputs into the blocking task. `Expr` is `Arc`-backed
-    // so this is cheap; `Value` clones the JSON tree (typically tens
-    // of bytes for our rule payloads — no measurable cost).
-    let expr_clone = expr.clone();
-    let payload_clone = payload.clone();
-    let work = tokio::task::spawn_blocking(move || eval_bool(&expr_clone, &payload_clone));
+pub async fn eval_bool_with_timeout(expr: &Expr, vars: Vars) -> Result<bool, ExprError> {
+    // `Expr` is `Arc`-backed, so this clone is cheap.
+    let expr = expr.clone();
+    let work = tokio::task::spawn_blocking(move || eval_bool(&expr, &vars));
 
     match tokio::time::timeout(EVAL_TIMEOUT, work).await {
         Ok(Ok(result)) => result,
@@ -268,7 +309,7 @@ mod tests {
 
     fn eval_src(src: &str, p: &serde_json::Value) -> Result<bool, ExprError> {
         let e = parse(src)?;
-        eval_bool(&e, p)
+        eval_bool(&e, &Vars::from_payload(p.clone()))
     }
 
     // ----------------------------------------------------- M3 backward-compat
@@ -374,8 +415,8 @@ mod tests {
         let e = parse("payload.value > 0").expect("parse");
         let cloned = e.clone();
         let p = json!({"value": 1});
-        assert!(eval_bool(&cloned, &p).unwrap());
-        assert!(eval_bool(&e, &p).unwrap());
+        assert!(eval_bool(&cloned, &Vars::from_payload(p.clone())).unwrap());
+        assert!(eval_bool(&e, &Vars::from_payload(p)).unwrap());
     }
 
     // ----------------------------------------------------- H2 audit fixes
@@ -419,7 +460,7 @@ mod tests {
         let e = parse("payload.value > 0").expect("parse");
         let p = json!({"value": 1});
         let started = std::time::Instant::now();
-        let res = eval_bool_with_timeout(&e, &p).await;
+        let res = eval_bool_with_timeout(&e, Vars::from_payload(p)).await;
         let elapsed = started.elapsed();
         assert!(matches!(res, Ok(true)));
         // Spawn-blocking + scheduling is sub-millisecond on a healthy
@@ -434,7 +475,9 @@ mod tests {
         // Timeout — the wrapper preserves the inner error variant.
         let e = parse("payload.value").expect("parse");
         let p = json!({"value": 5});
-        let err = eval_bool_with_timeout(&e, &p).await.unwrap_err();
+        let err = eval_bool_with_timeout(&e, Vars::from_payload(p))
+            .await
+            .unwrap_err();
         assert!(
             matches!(err, ExprError::Runtime(_)),
             "expected Runtime, got {err:?}"

@@ -1,0 +1,16 @@
+# The other half of overcast-lamp-on.yaml. 70 instead of 90 keeps the lamp
+# from blinking when the cloud cover hovers around the limit. After sunset
+# the lamp stays on, whatever the sky does, until 23.
+id: overcast-lamp-off
+description: Turn the kitchen bulb off when the sky clears, or at 23.
+triggers:
+  - device.weather.home.cloud_cover.state
+inputs:
+  daylight: device.weather.home.daylight.state
+when: "(payload.value < 70 && daylight.value) || now.hour >= 23"
+fire: becomes_true
+actions:
+  - !publish
+    subject: cmd.zigbee2mqtt.kitchen-bulb.switch
+    iot_type: iot.device.v1.Command
+    payload: { action: "off" }

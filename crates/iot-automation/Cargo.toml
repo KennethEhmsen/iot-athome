@@ -28,6 +28,8 @@ iot-config = { path = "../iot-config" }
 iot-observability = { path = "../iot-observability" }
 
 anyhow.workspace = true
+# Local time of day for `now` in rules.
+chrono.workspace = true
 # Engine loop calls StreamExt::next on the bus subscription.
 futures.workspace = true
 # EntityState protobuf decode.

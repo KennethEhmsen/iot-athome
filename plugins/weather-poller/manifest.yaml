@@ -9,7 +9,8 @@ name: Weather
 version: 0.1.0
 description: >
   Current weather for one location from Open-Meteo: temperature, humidity,
-  pressure, wind speed, precipitation and cloud cover.
+  pressure, wind speed, precipitation, cloud cover
+  and daylight.
 authors: ["IoT-AtHome"]
 license: "Apache-2.0 OR MIT"
 
