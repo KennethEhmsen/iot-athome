@@ -2,6 +2,15 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 
+declare const process: { env: Record<string, string | undefined> };
+
+// The dev Keycloak on another port than 8080 (deploy/compose/keycloak/README.md).
+// Vite prefers this over the value in `.env.development`.
+const keycloakPort = process.env.IOT_KEYCLOAK_PORT;
+if (keycloakPort && process.env.NODE_ENV !== "production") {
+  process.env.VITE_OIDC_AUTHORITY ??= `http://localhost:${keycloakPort}/realms/iotathome`;
+}
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [

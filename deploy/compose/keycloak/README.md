@@ -18,6 +18,10 @@ Both passwords are random per checkout. `tools/devcerts/mint.sh` writes them to 
 
 Its port answers on this machine only (`127.0.0.1:8080`). Envoy passes `/realms/` on, but not the admin console.
 
+## If port 8080 is taken
+
+Keycloak then runs but cannot be reached, and Docker may not report an error. Set `IOT_KEYCLOAK_PORT` to a free port, for example `8180`, before you start the dev stack, `tools/run-dev.sh` and `pnpm -C panel dev`. All three read it. On Windows, `setx IOT_KEYCLOAK_PORT 8180` sets it for every terminal you open afterwards.
+
 ## OIDC clients
 
 - **iot-panel** — public client (PWA), PKCE S256, redirect URIs cover `localhost:5173` and `127.0.0.1:5173` (Vite dev), `localhost:8443` (Envoy), and `panel.iot.local`.

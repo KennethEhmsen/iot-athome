@@ -49,7 +49,7 @@ start() {
 start iot-registry        "./target/release/iot-registry$EXE"        registry
 sleep 1
 if [[ "${IOT_ALLOW_ANONYMOUS:-}" != "true" ]]; then
-  export IOT_OIDC__ISSUER_URL="http://localhost:8080/realms/iotathome"
+  export IOT_OIDC__ISSUER_URL="http://localhost:${IOT_KEYCLOAK_PORT:-8080}/realms/iotathome"
   export IOT_OIDC__AUDIENCE="iot-gateway"
 fi
 start iot-gateway         "./target/release/iot-gateway$EXE"         gateway

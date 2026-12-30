@@ -67,7 +67,7 @@ pnpm -C panel install && pnpm -C panel dev
 
 Open <http://127.0.0.1:5173> and sign in as `user` with the `IOT_DEV_PASSWORD` from `tools/devcerts/generated/keycloak/keycloak.env`. Change it under <http://localhost:8080/realms/iotathome/account>.
 
-Grafana is at <http://localhost:3001> (admin/admin), Keycloak at <http://localhost:8080> (admin, `KC_BOOTSTRAP_ADMIN_PASSWORD` in the same file).
+Grafana is at <http://localhost:3001> (admin/admin), Keycloak at <http://localhost:8080> (admin, `KC_BOOTSTRAP_ADMIN_PASSWORD` in the same file). If port 8080 is taken, [use another one](deploy/compose/keycloak/README.md#if-port-8080-is-taken).
 
 NATS creds last 90 days. `run-dev.sh` renews the services' at every start and the plugin host renews the plugins' while it runs.
 

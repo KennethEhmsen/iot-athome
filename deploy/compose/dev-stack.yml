@@ -90,7 +90,7 @@ services:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
     # This machine only: whoever reaches the admin console controls every login.
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${IOT_KEYCLOAK_PORT:-8080}:8080"
     volumes:
       - keycloak-data:/opt/keycloak/data
       - ./keycloak/realms:/opt/keycloak/data/import:ro
