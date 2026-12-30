@@ -7,16 +7,16 @@
 //!      material; the plugin never touches a socket.
 //!   2. On every inbound MQTT message matching the filter,
 //!      `on_mqtt_message(topic, payload)` fires:
-//!        a. `translator::friendly_name_from_topic` pulls the
-//!           `zigbee2mqtt/<friendly>` out of the topic.
-//!        b. `state_publisher::publish_all` emits one `EntityState`
-//!           protobuf per recognised key on
-//!           `device.zigbee2mqtt.<friendly>.<entity>.state`. The
-//!           iot-registry bus-watcher (M3 W1.2) sees the publish
-//!           and auto-registers the
-//!           `("zigbee2mqtt", <friendly>)` pair on first sight, so
-//!           no explicit registry call is needed (and as of ABI
-//!           1.3.0 / M5a W1, no host capability for it exists).
+//!      - `translator::friendly_name_from_topic` pulls the
+//!        `zigbee2mqtt/<friendly>` out of the topic.
+//!      - `state_publisher::publish_all` emits one `EntityState`
+//!        protobuf per recognised key on
+//!        `device.zigbee2mqtt.<friendly>.<entity>.state`. The
+//!        iot-registry bus-watcher (M3 W1.2) sees the publish
+//!        and auto-registers the
+//!        `("zigbee2mqtt", <friendly>)` pair on first sight, so
+//!        no explicit registry call is needed (and as of ABI
+//!        1.3.0 / M5a W1, no host capability for it exists).
 //!
 //!   3. On every command on `cmd.zigbee2mqtt.<friendly>.<entity>`,
 //!      `on_message` publishes the matching `zigbee2mqtt/<friendly>/set`.
