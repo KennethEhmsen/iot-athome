@@ -21,18 +21,14 @@ use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::dir::Item;
+use crate::dir::{valid_id, Item};
+use crate::look::Look;
 use crate::rule::light_target;
 use crate::time::{ClockTime, Span};
 
 /// How long a lamp gets to report what it was asked for, on top of the
 /// transition. Then it is asked once more.
-const CONFIRM_WITHIN: TimeDelta = TimeDelta::seconds(3);
-
-/// Lamps round, so a report this close to the target counts as it.
-const BRIGHTNESS_TOLERANCE: f64 = 3.0;
-const HUE_TOLERANCE: f64 = 10.0;
-const SATURATION_TOLERANCE: f64 = 5.0;
+pub(crate) const CONFIRM_WITHIN: TimeDelta = TimeDelta::seconds(3);
 
 /// A sensor that has been silent this long no longer keeps the light on.
 const SENSOR_TIMEOUT: TimeDelta = TimeDelta::hours(4);
@@ -124,21 +120,11 @@ impl Item for Config {
     }
 }
 
-/// Room ids name files and bus subjects.
-#[must_use]
-pub fn valid_room_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
 impl Config {
     /// # Errors
     /// Says what is wrong, for the person who wrote it.
     pub fn check(&self) -> Result<(), String> {
-        if !valid_room_id(&self.room) {
+        if !valid_id(&self.room) {
             return Err(format!(
                 "`{}` is not a room id: use a-z, 0-9 and -",
                 self.room
@@ -256,40 +242,6 @@ struct Pending {
     transition: i64,
     confirmed: bool,
     retried: bool,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
-struct Look {
-    on: Option<bool>,
-    brightness: Option<f64>,
-    /// Hue and saturation.
-    color: Option<(f64, f64)>,
-}
-
-impl Look {
-    fn switch_fits(&self, want: &Self) -> bool {
-        want.on.is_none() || self.on.is_none() || self.on == want.on
-    }
-
-    /// Is this what `want` asks for? Unknown parts fit.
-    fn fits(&self, want: &Self) -> bool {
-        // A lamp that is off may still report the brightness it will have.
-        let off = self.on == Some(false);
-        let brightness = match (self.brightness, want.brightness) {
-            (Some(a), Some(b)) => (a - b).abs() <= BRIGHTNESS_TOLERANCE,
-            _ => true,
-        };
-        let color = match (self.color, want.color) {
-            (Some((h1, s1)), Some((h2, s2))) => {
-                let turn = (h1 - h2).rem_euclid(360.0);
-                (s1 - s2).abs() <= SATURATION_TOLERANCE
-                    // The less colour, the less the hue means.
-                    && (turn.min(360.0 - turn) <= HUE_TOLERANCE || s2 <= SATURATION_TOLERANCE)
-            }
-            _ => true,
-        };
-        self.switch_fits(want) && (off || (brightness && color))
-    }
 }
 
 /// A `light` command to send.
@@ -449,14 +401,8 @@ impl Room {
         let Some(lamp) = self.state.lights.get_mut(light) else {
             return Outcome::default();
         };
-        match entity {
-            "switch" => lamp.seen.on = value.as_bool().or(lamp.seen.on),
-            "brightness" => lamp.seen.brightness = value.as_f64().or(lamp.seen.brightness),
-            "color" => {
-                let part = |name: &str| value.get(name).and_then(Value::as_f64);
-                lamp.seen.color = part("hue").zip(part("saturation")).or(lamp.seen.color);
-            }
-            _ => return Outcome::default(),
+        if !lamp.seen.learn(entity, value) {
+            return Outcome::default();
         }
         let first = lamp.want.and_then(|w| w.on).is_none();
         let want = lamp.want.get_or_insert(lamp.seen);
@@ -495,6 +441,16 @@ impl Room {
             commands: Vec::new(),
             reason: Some("a light was changed by someone else"),
         }
+    }
+
+    /// A scene is about to set lamps in this room. Don't ask them for
+    /// anything else, whatever they report on the way.
+    pub fn hands_off(&mut self, now: DateTime<Utc>) {
+        for lamp in self.state.lights.values_mut() {
+            lamp.pending = None;
+            lamp.want = Some(lamp.seen);
+        }
+        self.enter(Phase::Manual, now);
     }
 
     fn enter(&mut self, phase: Phase, now: DateTime<Utc>) {

@@ -377,7 +377,7 @@ impl DeviceRepo {
                 Ok(room)
             };
         }
-        let slug = slug(&room.name);
+        let slug = iot_core::slug(&room.name, "room");
         for n in 1..100 {
             room.id = if n == 1 {
                 slug.clone()
@@ -417,26 +417,6 @@ impl DeviceRepo {
 }
 
 // ------------ helpers ------------
-
-/// `Børneværelse 2` → `boernevaerelse-2`. Room ids name files, so nothing but
-/// a-z, 0-9 and - gets in.
-fn slug(name: &str) -> String {
-    let mut slug = String::new();
-    for c in name.to_lowercase().chars() {
-        match c {
-            'a'..='z' | '0'..='9' => slug.push(c),
-            'æ' | 'ä' => slug.push_str("ae"),
-            'ø' | 'ö' => slug.push_str("oe"),
-            'å' => slug.push_str("aa"),
-            'ü' => slug.push('u'),
-            'é' | 'è' | 'ê' => slug.push('e'),
-            _ if !slug.is_empty() && !slug.ends_with('-') => slug.push('-'),
-            _ => {}
-        }
-    }
-    let slug = slug.trim_end_matches('-');
-    if slug.is_empty() { "room" } else { slug }.to_owned()
-}
 
 fn device_id(d: &Device) -> String {
     d.id.as_ref().map(|u| u.value.clone()).unwrap_or_default()
@@ -525,22 +505,4 @@ fn row_to_entity(row: &sqlx::sqlite::SqliteRow) -> Result<Entity> {
         device_class: row.try_get("device_class")?,
         meta: meta.into_iter().collect(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::slug;
-
-    #[test]
-    fn room_ids_are_safe_file_names() {
-        for (name, id) in [
-            ("Stue", "stue"),
-            ("Børneværelse 2", "boernevaerelse-2"),
-            ("Gang (øverst)", "gang-oeverst"),
-            ("../../etc", "etc"),
-            ("客厅", "room"),
-        ] {
-            assert_eq!(slug(name), id);
-        }
-    }
 }

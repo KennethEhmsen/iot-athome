@@ -1,0 +1,8 @@
+# On weekdays the house wakes up by itself, if it went to sleep.
+id: good-morning
+name: Good morning
+triggers:
+  - { at: "06:45", days: [mon, tue, wed, thu, fri] }
+when: house.mode == "night"
+actions:
+  - !house home

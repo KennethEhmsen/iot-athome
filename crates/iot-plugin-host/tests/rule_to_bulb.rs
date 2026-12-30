@@ -30,7 +30,10 @@ use iot_bus::Bus;
 use iot_plugin_host::mqtt::{MqttBroker, MqttBrokerConfig, MqttRouter};
 use iot_plugin_host::{build_engine, supervisor, HostBindings};
 use iot_proto::iot::automation::v1::automation_service_server::AutomationService as _;
-use iot_proto::iot::automation::v1::{ListRoomLightsRequest, PutRoomLightRequest};
+use iot_proto::iot::automation::v1::{
+    GetHouseRequest, ListRoomLightsRequest, PutRoomLightRequest, SaveSceneRequest,
+    StartSceneRequest, UndoSceneRequest,
+};
 use iot_proto::iot::device::v1::EntityState;
 use prost::Message as _;
 use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS};
@@ -454,6 +457,100 @@ async fn a_room_lights_itself_and_leaves_a_lamp_that_was_turned_off_alone() {
     // Once everyone has left, the next person gets light again.
     report_motion(bus, false).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
+    report_motion(bus, true).await;
+    wait_for_switch(states, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scene_starts_from_the_panel_by_voice_and_from_a_rule() {
+    if !container_runtime() {
+        return;
+    }
+    let mut house = start_house().await;
+    let (bus, states) = (&house.bus, &mut house.states);
+    bus.ensure_device_state_stream().await.unwrap();
+    report_motion(bus, false).await;
+    let mut brightness = bus
+        .raw()
+        .subscribe("device.zigbee2mqtt.kitchen-bulb.brightness.state")
+        .await
+        .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let rule = rule::Rule::from_yaml(
+        "id: film-on-motion\n\
+         inputs: { motion: device.zigbee2mqtt.hall-motion.occupancy.state }\n\
+         triggers: [{ state: motion, to: true }]\n\
+         actions: [!scene film]",
+    )
+    .unwrap();
+    let (api, tasks) = Api::new();
+    let engine = Engine::new(vec![rule], bus.clone())
+        .with_scenes(Dir::new(dir.path()))
+        .with_api(tasks);
+    tokio::spawn(engine.run());
+
+    // Make the light nice, then save it.
+    send(bus, "switch", "on", None).await;
+    send(bus, "brightness", "set_value", Some(20.0.into())).await;
+    wait_for(&mut brightness, 20.0.into()).await;
+    // The engine has seen what the test has, or will within a report or two.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let scene = api
+        .save_scene(tonic::Request::new(SaveSceneRequest {
+            config_json: r#"{"name": "Film"}"#.into(),
+            capture: vec!["zigbee2mqtt/kitchen-bulb".into()],
+            requested_by: "test".into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner()
+        .scene
+        .unwrap();
+    assert_eq!(scene.id, "film");
+    assert!(scene.status_json.contains("\"active\":true"));
+    assert!(dir.path().join("film.yaml").exists());
+
+    // From the panel.
+    send(bus, "switch", "off", None).await;
+    wait_for_switch(states, false).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    api.start_scene(tonic::Request::new(StartSceneRequest {
+        id: "film".into(),
+        requested_by: "test".into(),
+    }))
+    .await
+    .unwrap();
+    wait_for_switch(states, true).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let home = api
+        .get_house(tonic::Request::new(GetHouseRequest {}))
+        .await
+        .unwrap()
+        .into_inner()
+        .house
+        .unwrap();
+    assert!(home.scenes[0].status_json.contains("\"active\":true"));
+    assert_eq!((home.mode.as_str(), home.undo.as_str()), ("home", "film"));
+    api.undo_scene(tonic::Request::new(UndoSceneRequest::default()))
+        .await
+        .unwrap();
+    wait_for_switch(states, false).await;
+
+    // What `iot-voice send "activate the film scene"` publishes.
+    let intent = serde_json::json!({
+        "domain": "scenes", "verb": "activate", "args": {"target": "film"},
+        "raw": "activate the film scene", "confidence": 0.95,
+    });
+    bus.raw()
+        .publish("command.intent.scenes.activate", intent.to_string().into())
+        .await
+        .unwrap();
+    wait_for_switch(states, true).await;
+
+    // From a rule.
+    send(bus, "switch", "off", None).await;
+    wait_for_switch(states, false).await;
     report_motion(bus, true).await;
     wait_for_switch(states, true).await;
 }

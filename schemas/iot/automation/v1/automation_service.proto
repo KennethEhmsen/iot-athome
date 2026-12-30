@@ -15,6 +15,22 @@ service AutomationService {
 
   // Turn automatic light off for good in a room.
   rpc DeleteRoomLight(DeleteRoomLightRequest) returns (DeleteRoomLightResponse);
+
+  // The house mode and all scenes.
+  rpc GetHouse(GetHouseRequest) returns (GetHouseResponse);
+
+  rpc SetHouseMode(SetHouseModeRequest) returns (SetHouseModeResponse);
+
+  // Set the lamps of a scene. Returns when the commands are sent.
+  rpc StartScene(StartSceneRequest) returns (StartSceneResponse);
+
+  // Give the lamps the look they had before the last scene.
+  rpc UndoScene(UndoSceneRequest) returns (UndoSceneResponse);
+
+  // Check and save a scene, new or existing.
+  rpc SaveScene(SaveSceneRequest) returns (SaveSceneResponse);
+
+  rpc DeleteScene(DeleteSceneRequest) returns (DeleteSceneResponse);
 }
 
 message RoomLight {
@@ -40,5 +56,68 @@ message DeleteRoomLightRequest {
   string room = 1;
 }
 message DeleteRoomLightResponse {
+  bool deleted = 1;
+}
+
+message Scene {
+  string id = 1;
+  string config_json = 2;
+  string status_json = 3;
+}
+
+message House {
+  // home, away or night.
+  string mode = 1;
+  repeated Scene scenes = 2;
+  // Id of the scene that UndoScene undoes. Empty if there is none.
+  string undo = 3;
+}
+
+message GetHouseRequest {}
+message GetHouseResponse {
+  House house = 1;
+}
+
+// `requested_by` goes in the audit log.
+message SetHouseModeRequest {
+  string mode = 1;
+  string requested_by = 2;
+}
+message SetHouseModeResponse {
+  House house = 1;
+}
+
+message StartSceneRequest {
+  string id = 1;
+  string requested_by = 2;
+}
+message StartSceneResponse {
+  House house = 1;
+}
+
+message UndoSceneRequest {
+  string requested_by = 1;
+}
+message UndoSceneResponse {
+  House house = 1;
+}
+
+message SaveSceneRequest {
+  // An empty `id` in it makes a new scene, with an id made from the name.
+  string config_json = 1;
+  // `<plugin>/<device>` of lamps to save as they look now. Without any, the
+  // lights are those in `config_json`.
+  repeated string capture = 2;
+  string requested_by = 3;
+}
+message SaveSceneResponse {
+  Scene scene = 1;
+}
+
+message DeleteSceneRequest {
+  string id = 1;
+  string requested_by = 2;
+}
+message DeleteSceneResponse {
   bool deleted = 1;
 }

@@ -30,6 +30,7 @@ export function useLiveDevices() {
 
   useEffect(() => {
     let alive = true;
+    let changed: ReturnType<typeof setTimeout> | undefined;
 
     const refresh = async () => {
       try {
@@ -52,7 +53,9 @@ export function useLiveDevices() {
       const parsed = parseSubject(evt.subject);
       if (!parsed || parsed.leaf !== "state") return;
       if (parsed.entity.startsWith("_")) {
-        void refresh();
+        // On connect, one arrives for every device.
+        clearTimeout(changed);
+        changed = setTimeout(() => void refresh(), 200);
         return;
       }
       if (evt.value === undefined) return;
@@ -74,6 +77,7 @@ export function useLiveDevices() {
 
     return () => {
       alive = false;
+      clearTimeout(changed);
       client.close();
     };
   }, []);

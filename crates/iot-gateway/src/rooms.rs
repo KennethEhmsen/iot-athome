@@ -20,7 +20,7 @@ use crate::handlers::{grpc_to_api, internal, service_to_api, ApiError, DeleteRes
 use crate::json::DeviceJson;
 use crate::state::AppState;
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+pub type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
 #[derive(Debug, Serialize)]
 pub struct RoomJson {
@@ -74,7 +74,7 @@ impl From<RoomLight> for LightJson {
     }
 }
 
-fn automation_error(status: &tonic::Status) -> (StatusCode, Json<ApiError>) {
+pub fn automation_error(status: &tonic::Status) -> (StatusCode, Json<ApiError>) {
     let mut error = service_to_api("automation", status);
     if status.code() == tonic::Code::Unavailable {
         error.0 = StatusCode::SERVICE_UNAVAILABLE;

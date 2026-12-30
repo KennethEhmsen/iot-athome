@@ -63,7 +63,8 @@ start iot-gateway         "./target/release/iot-gateway$EXE"         gateway
 # (`iotctl rule add --rules-dir var/rules …`) for the dev loop.
 export IOT_PLUGIN_DIR="./var/plugins" IOT_RULES_DIR="./var/rules"
 export IOT_ROOM_LIGHTS_DIR="./var/room-lights"
-mkdir -p "$IOT_PLUGIN_DIR" "$IOT_RULES_DIR" "$IOT_ROOM_LIGHTS_DIR"
+export IOT_SCENES_DIR="./var/scenes"
+mkdir -p "$IOT_PLUGIN_DIR" "$IOT_RULES_DIR" "$IOT_ROOM_LIGHTS_DIR" "$IOT_SCENES_DIR"
 # Lets the host renew plugin creds before they expire.
 export IOT_NATS_ACCOUNT_SEED="$CERTS/nats/iot-account.nk"
 export IOT_MQTT__HOST="127.0.0.1" IOT_MQTT__PORT="8884"

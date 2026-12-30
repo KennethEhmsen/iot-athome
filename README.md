@@ -12,7 +12,7 @@ The aim, with what exists today:
 
 - **Every home protocol behind a plugin boundary.** Zigbee (through Zigbee2MQTT) and 433 MHz (through rtl_433) work. Matter is a scaffold ([plan](docs/MATTER-PLAN.md), which starts with WiZ). Z-Wave, BLE, KNX and the rest are planned.
 - **Capability-sandboxed plugins.** WASM components that can only reach the topics, subjects and hosts their manifest lists. Signature checked at install.
-- **Local automation.** Rooms that light themselves, set up in the panel, and YAML rules with CEL conditions.
+- **Local automation.** Rooms that light themselves and scenes, set up in the panel, and YAML rules with CEL conditions.
 - **Local voice.** Wake word, speech-to-text and speech output run on the machine. Microphone, speech-to-text and wake phrase are behind build features.
 - **Web panel** with live device state and history.
 - **Planned:** ML-based anomaly detection and energy disaggregation, a dedicated wall panel, and reference hardware for water, power and heating meters.

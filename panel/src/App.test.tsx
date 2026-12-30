@@ -4,6 +4,8 @@ import { MemoryRouter } from "react-router-dom";
 import App from "./App";
 import { AuthContext, type AuthState } from "./auth/AuthContext";
 
+vi.mock("./pages/Home", () => ({ default: () => <p>Welcome</p> }));
+
 const show = (auth: AuthState, path = "/") =>
   render(
     <AuthContext.Provider value={auth}>

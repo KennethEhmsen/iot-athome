@@ -18,7 +18,7 @@
 //! let yes = expr::eval_bool(&expr, &serde_json::json!({"value": 30, "unit": "C"}))?;
 //! ```
 //!
-//! The root bindings are `payload`, `now`, `sun` and the rule's inputs; `payload` is the one the
+//! The root bindings are `payload`, `now`, `sun`, `house` and the rule's inputs; `payload` is the one the
 //! engine builds the JSON object from the bus message's protobuf
 //! decode, and the CLI's `iotctl rule test` builds it from the
 //! synthetic JSON the operator typed.
@@ -52,6 +52,7 @@ use std::time::Duration;
 use chrono::{DateTime, Datelike as _, FixedOffset, Timelike as _};
 use thiserror::Error;
 
+use crate::scene::HouseMode;
 use crate::time::Day;
 
 /// Hard upper bound on rule-source byte length.
@@ -159,6 +160,7 @@ pub struct Vars {
     pub now: DateTime<FixedOffset>,
     /// Degrees above the horizon; `None` if the location isn't set.
     pub sun_elevation: Option<f64>,
+    pub house: HouseMode,
 }
 
 impl Vars {
@@ -170,13 +172,14 @@ impl Vars {
             inputs: serde_json::Map::new(),
             now: chrono::Local::now().fixed_offset(),
             sun_elevation: None,
+            house: HouseMode::default(),
         }
     }
 }
 
 /// Evaluate a parsed expression and coerce the result to `bool`.
 ///
-/// `payload`, `now` and `sun` are exposed under those names, inputs under their
+/// `payload`, `now`, `sun` and `house` are exposed under those names, inputs under their
 /// own. Path lookups
 /// (`payload.foo.bar`) resolve via CEL's field selection.
 ///
@@ -200,7 +203,13 @@ pub fn eval_bool(expr: &Expr, vars: &Vars) -> Result<bool, ExprError> {
         |degrees| serde_json::json!({ "elevation": degrees }),
     );
     let mut ctx = Context::default();
-    let built_in = [("payload", &vars.payload), ("now", &now), ("sun", &sun)];
+    let house = serde_json::json!({ "mode": vars.house.as_str() });
+    let built_in = [
+        ("payload", &vars.payload),
+        ("now", &now),
+        ("sun", &sun),
+        ("house", &house),
+    ];
     let inputs = vars
         .inputs
         .iter()

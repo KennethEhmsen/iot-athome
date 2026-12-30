@@ -1,0 +1,9 @@
+# The lamps of one room. The panel shows it there and on the front page.
+id: film
+name: Film
+icon: television
+room: living-room
+transition: 2s
+lights:
+  zigbee2mqtt/living-room-ceiling: { on: false }
+  zigbee2mqtt/living-room-lamp: { brightness: 15, color: { hue: 30, saturation: 70 } }

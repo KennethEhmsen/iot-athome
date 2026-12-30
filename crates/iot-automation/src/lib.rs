@@ -13,8 +13,10 @@ pub mod core;
 pub mod dir;
 pub mod engine;
 pub mod expr;
+pub mod look;
 pub mod room_light;
 pub mod rule;
+pub mod scene;
 pub mod store;
 pub mod template;
 pub mod time;
@@ -41,6 +43,9 @@ pub struct Config {
     /// too.
     #[serde(default = "default_room_lights_dir")]
     pub room_lights_dir: PathBuf,
+    /// Directory of `*.yaml` scenes. The panel edits them, too.
+    #[serde(default = "default_scenes_dir")]
+    pub scenes_dir: PathBuf,
     /// Where the gateway reaches this service over gRPC. It has no login of
     /// its own, so keep it on this machine.
     #[serde(default = "default_listen")]
@@ -83,6 +88,10 @@ fn default_room_lights_dir() -> PathBuf {
     "/var/lib/iotathome/room-lights".into()
 }
 
+fn default_scenes_dir() -> PathBuf {
+    "/var/lib/iotathome/scenes".into()
+}
+
 fn default_listen() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 50052))
 }
@@ -107,6 +116,7 @@ pub async fn run(cfg: Config) -> Result<()> {
     info!(
         rules_dir = %cfg.rules_dir.display(),
         room_lights_dir = %cfg.room_lights_dir.display(),
+        scenes_dir = %cfg.scenes_dir.display(),
         listen = %cfg.automation_listen,
         database = %cfg.automation_db.display(),
         location_set = location.is_some(),
@@ -137,6 +147,7 @@ pub async fn run(cfg: Config) -> Result<()> {
         .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener));
     let engine = engine::Engine::from_dir(rule::RuleDir::new(cfg.rules_dir), bus)
         .with_rooms(dir::Dir::new(cfg.room_lights_dir))
+        .with_scenes(dir::Dir::new(cfg.scenes_dir))
         .with_api(tasks)
         .with_audit(Arc::new(audit))
         .with_store(store)

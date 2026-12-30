@@ -1,0 +1,10 @@
+# The whole house: everything off, and rules see `house.mode == "night"`.
+id: good-night
+name: Good night
+icon: alarm-night
+house: night
+transition: 5s
+lights:
+  zigbee2mqtt/kitchen-bulb: { on: false }
+  zigbee2mqtt/living-room-ceiling: { on: false }
+  zigbee2mqtt/living-room-lamp: { on: false }

@@ -8,6 +8,9 @@ rules_dir = "/etc/iotathome/rules"
 # Directory of *.yaml room lights. The panel edits them, too.
 room_lights_dir = "/etc/iotathome/room-lights"
 
+# Directory of *.yaml scenes. The panel edits them, too.
+scenes_dir = "/etc/iotathome/scenes"
+
 # The gateway reaches the engine here. There is no login on it: keep it local.
 automation_listen = "127.0.0.1:50052"
 

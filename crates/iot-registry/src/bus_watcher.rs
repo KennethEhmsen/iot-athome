@@ -214,8 +214,12 @@ fn parse_device_subject(subject: &str) -> Option<(&str, &str)> {
 /// Extract the `<device>` token from a recognised subject for use as
 /// a history-row's `device_id`. Returns `None` for subjects we don't
 /// route to the registry — the history path mirrors the registry's
-/// own filter, never landing rows for non-device subjects.
+/// own filter, never landing rows for non-device subjects. A changed device
+/// record (`_device`) isn't a measurement.
 fn device_token_for_history(subject: &str) -> Option<&str> {
+    if subject.ends_with("._device.state") {
+        return None;
+    }
     parse_device_subject(subject).map(|(_, device)| device)
 }
 
@@ -277,6 +281,10 @@ mod tests {
         assert_eq!(
             device_token_for_history("device.zigbee2mqtt.kitchen-temp.avail"),
             Some("kitchen-temp")
+        );
+        assert_eq!(
+            device_token_for_history("device.zigbee2mqtt.01hxxyy._device.state"),
+            None
         );
         assert_eq!(device_token_for_history("cmd.zigbee2mqtt.foo.bar"), None);
         assert_eq!(device_token_for_history("device.zigbee2mqtt"), None);

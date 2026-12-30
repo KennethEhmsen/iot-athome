@@ -9,6 +9,7 @@ engine recognises:
 | `kitchen-fan-hot.yaml` | `device.>` (M3) | Sensor-state → device command, with a CEL `when` clause |
 | `hall-light-on.yaml`, `hall-light-off.yaml` | `state` | Motion → light, off five minutes after the last motion |
 | `overcast-lamp-on.yaml`, `overcast-lamp-off.yaml` | `device.weather.>` | Weather and time of day → lamp, with `inputs`, `now` and `fire: becomes_true` |
+| `good-morning.yaml` | `at` | Clock time and `house.mode` → new house mode |
 | `lights-on-by-intent.yaml` | `command.intent.>` (M5b W5) | Voice-or-UI intent → device command. Mirror of how `iot-voice send "turn on the kitchen light"` makes a real bulb light up. |
 | `cancel-on-intent.yaml` | `command.intent.>` (M5b W5) | System-cancel intent → broadcast a stop signal on `cmd.system.cancel` |
 
@@ -56,6 +57,8 @@ actions:                      # required, in order
 | `{ event: button, value: single }` | the input sends this value, also twice in a row. For buttons. |
 | `{ at: "22:30", days: [mon, fri] }` | the clock shows this. Every day without `days`. |
 | `{ sun: sunset, offset: -20m }` | the sun sets (or `sunrise`), plus or minus the offset |
+| `{ scene: film }` | this scene is started, by anyone |
+| `{ house: night }` | the house mode changes to `home`, `away` or `night` |
 | `device.weather.home.cloud_cover.state` | any message arrives on this subject |
 
 - Durations look like `30s`, `5m`, `1h30m`.
@@ -76,6 +79,7 @@ actions:                      # required, in order
 - `payload`, the message that woke the rule
 - `now.hour` (0-23), `now.minute` and `now.weekday` (`"mon"`), local time
 - `sun.elevation`, degrees above the horizon
+- `house.mode`: `"home"`, `"away"` or `"night"`
 
 An expression that needs an input that hasn't reported doesn't hold.
 
@@ -88,6 +92,8 @@ is woken while `when` is true.
 | Action | Does |
 |--------|------|
 | `!light { target: zigbee2mqtt/<device>, on, brightness, color, transition }` | sets a light in one message. Brightness 1-100, color `{ hue: 0-360, saturation: 0-100 }`. |
+| `!scene film` | starts the scene with this id. See [`../scenes`](../scenes). |
+| `!house night` | changes the house mode |
 | `!wait 2m` | pauses. The rest runs even if the engine restarts meanwhile. |
 | `!require "motion.value == false"` | stops here unless this holds now |
 | `!publish { subject, iot_type, payload }` | sends any message, see below |
@@ -142,7 +148,8 @@ iotctl rule test examples/rules/lights-on-by-intent.yaml \
 
 Give the last known value of each of the rule's `inputs`; the one that wakes it
 gets the payload, and one left out counts as not reported yet.
-`--time` and `--sun-elevation` try another time of day:
+`--time` and `--sun-elevation` try another time of day, `--house` another house
+mode:
 
 ```sh
 iotctl rule test examples/rules/overcast-lamp-on.yaml --time 12:00 \

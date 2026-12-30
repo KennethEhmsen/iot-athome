@@ -19,6 +19,9 @@ vi.mock("../api/rooms", () => ({
   putRoomLight: vi.fn(),
   setDeviceRooms: vi.fn(),
 }));
+vi.mock("../api/house", () => ({
+  getHouse: vi.fn().mockResolvedValue({ mode: "home", scenes: [], undo: null }),
+}));
 vi.mock("../api/stream", async (original) => ({
   ...(await original<typeof import("../api/stream")>()),
   openStream: vi.fn(),

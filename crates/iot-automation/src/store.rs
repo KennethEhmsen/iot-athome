@@ -283,6 +283,25 @@ impl Store {
             .map(drop)
     }
 
+    // ----------------------------------------------------- single values
+
+    pub async fn recall<T: serde::de::DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
+        let json: Option<String> = sqlx::query_scalar("SELECT value FROM memory WHERE name = ?")
+            .bind(name)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
+    }
+
+    pub async fn remember(&self, name: &str, value: &Value) -> Result<()> {
+        sqlx::query("INSERT OR REPLACE INTO memory (name, value) VALUES (?, ?)")
+            .bind(name)
+            .bind(value.to_string())
+            .execute(&self.pool)
+            .await
+            .map(drop)
+    }
+
     // ------------------------------------------------------------ clock
 
     pub async fn last_tick(&self) -> Result<Option<DateTime<Utc>>> {
