@@ -17,6 +17,7 @@ use clap::Subcommand;
 
 use iot_automation::expr::{self, Vars};
 use iot_automation::rule::{Fire, RawAction, Rule, Trigger};
+use iot_automation::scene::HouseMode;
 use iot_automation::store::Store;
 use iot_automation::template::interpolate;
 
@@ -81,6 +82,9 @@ pub enum RuleCmd {
         /// Degrees above the horizon, for `sun.elevation`.
         #[arg(long, allow_negative_numbers = true)]
         sun_elevation: Option<f64>,
+        /// home, away or night, for `house.mode`.
+        #[arg(long, default_value = "home")]
+        house: HouseMode,
     },
 }
 
@@ -100,6 +104,7 @@ pub async fn run(cmd: &RuleCmd) -> Result<()> {
             inputs,
             time,
             sun_elevation,
+            house,
         } => test(
             rule,
             subject.as_deref(),
@@ -107,6 +112,7 @@ pub async fn run(cmd: &RuleCmd) -> Result<()> {
             inputs,
             *time,
             *sun_elevation,
+            *house,
         ),
         RuleCmd::Trace { id, db, limit } => trace(id, db, *limit).await,
     }
@@ -235,6 +241,7 @@ fn test(
     inputs: &str,
     time: Option<NaiveTime>,
     sun_elevation: Option<f64>,
+    house: HouseMode,
 ) -> Result<()> {
     let rule = Rule::from_file(rule_path)
         .with_context(|| format!("compile rule {}", rule_path.display()))?;
@@ -271,6 +278,7 @@ fn test(
         inputs: test_inputs(&rule, &subject, &payload_json, inputs)?,
         now: now.fixed_offset(),
         sun_elevation,
+        house,
     };
     println!("rule    {}", rule.id);
     println!("subject {subject}");
@@ -313,6 +321,8 @@ fn test(
                     RawAction::Light(light) => {
                         println!("  light   → {} {}", light.subject, light.payload);
                     }
+                    RawAction::Scene(id) => println!("  scene   → {id}"),
+                    RawAction::House(mode) => println!("  house   → {}", mode.as_str()),
                     RawAction::Wait(span) => println!("  wait    → {} s", span.0.num_seconds()),
                     RawAction::Require(check) => println!("  require → {}", check.source),
                 }

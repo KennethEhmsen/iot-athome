@@ -26,11 +26,12 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::dir::{Dir, Item};
 use crate::expr::{self, Expr};
+use crate::scene::HouseMode;
 use crate::template::PayloadTemplate;
 use crate::time::{ClockTime, Day, Offset, Span, SunEvent};
 
@@ -135,6 +136,10 @@ pub enum Trigger {
         event: SunEvent,
         offset: Offset,
     },
+    /// The scene with this id was started, by anyone.
+    Scene(String),
+    /// The house went into this mode.
+    House(HouseMode),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -213,6 +218,18 @@ struct RawSun {
     offset: Offset,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawScene {
+    scene: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHouse {
+    house: HouseMode,
+}
+
 impl TryFrom<RawTrigger> for Trigger {
     type Error = String;
 
@@ -249,8 +266,18 @@ impl TryFrom<RawTrigger> for Trigger {
         } else if spec.contains_key("sun") {
             let RawSun { sun, offset } = read(spec)?;
             Ok(Self::Sun { event: sun, offset })
+        } else if spec.contains_key("scene") {
+            let RawScene { scene } = read(spec)?;
+            Ok(Self::Scene(scene))
+        } else if spec.contains_key("house") {
+            let RawHouse { house } = read(spec)?;
+            Ok(Self::House(house))
         } else {
-            Err("a trigger is a subject, or has one of `state`, `event`, `at` or `sun`".into())
+            Err(
+                "a trigger is a subject, or has one of `state`, `event`, `at`, `sun`, \
+                 `scene` or `house`"
+                    .into(),
+            )
         }
     }
 }
@@ -261,7 +288,11 @@ impl Trigger {
     pub fn input(&self) -> Option<&str> {
         match self {
             Self::State(StateTrigger { input, .. }) | Self::Event { input, .. } => Some(input),
-            Self::Subject(_) | Self::At { .. } | Self::Sun { .. } => None,
+            Self::Subject(_)
+            | Self::At { .. }
+            | Self::Sun { .. }
+            | Self::Scene(_)
+            | Self::House(_) => None,
         }
     }
 }
@@ -300,6 +331,8 @@ impl std::fmt::Display for Trigger {
                 }
                 Ok(())
             }
+            Self::Scene(id) => write!(f, "scene {id}"),
+            Self::House(mode) => write!(f, "house {}", mode.as_str()),
             Self::Sun { event, offset } => {
                 f.write_str(match event {
                     SunEvent::Sunrise => "sunrise",
@@ -326,7 +359,7 @@ pub enum Fire {
 }
 
 /// Names that already mean something in `when`, so no input can take them.
-/// `house` is reserved for later. CEL's own keywords don't parse as a name.
+/// CEL's own keywords don't parse as a name.
 const RESERVED_NAMES: [&str; 7] = ["payload", "now", "sun", "house", "true", "false", "null"];
 
 /// Can `when` refer to an input by this name?
@@ -367,6 +400,11 @@ pub enum RawAction {
     /// Set a light in one message, so it doesn't flicker on the way.
     #[serde(rename = "light")]
     Light(Light),
+    /// Start the scene with this id.
+    #[serde(rename = "scene")]
+    Scene(String),
+    #[serde(rename = "house")]
+    House(HouseMode),
     /// Pause. The rest of the run survives a restart.
     #[serde(rename = "wait")]
     Wait(Span),
@@ -427,21 +465,21 @@ pub struct Light {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawLight {
+pub struct RawLight {
     /// `<plugin>/<device>`
-    target: String,
-    on: Option<bool>,
+    pub target: String,
+    pub on: Option<bool>,
     /// Percent.
-    brightness: Option<f64>,
-    color: Option<Color>,
-    transition: Option<Span>,
+    pub brightness: Option<f64>,
+    pub color: Option<Color>,
+    pub transition: Option<Span>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Color {
-    hue: f64,
-    saturation: f64,
+pub struct Color {
+    pub hue: f64,
+    pub saturation: f64,
 }
 
 impl TryFrom<RawLight> for Light {
@@ -853,7 +891,7 @@ actions:
             ("{state: lamp, too: true}", "too"),
             ("{at: '25:00'}", "`25:00` is not a time"),
             ("{at: '10:00', days: [monday]}", "monday"),
-            ("{scene: film}", "a trigger is"),
+            ("{door: open}", "a trigger is"),
         ] {
             let err = with(trigger, LOG).expect_err(trigger).to_string();
             assert!(err.contains(message), "{trigger}: {err}");

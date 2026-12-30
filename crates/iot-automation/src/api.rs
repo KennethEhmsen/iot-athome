@@ -5,13 +5,18 @@
 
 use iot_proto::iot::automation::v1::automation_service_server::AutomationService;
 use iot_proto::iot::automation::v1::{
-    DeleteRoomLightRequest, DeleteRoomLightResponse, ListRoomLightsRequest, ListRoomLightsResponse,
-    PutRoomLightRequest, PutRoomLightResponse, RoomLight,
+    DeleteRoomLightRequest, DeleteRoomLightResponse, DeleteSceneRequest, DeleteSceneResponse,
+    GetHouseRequest, GetHouseResponse, House, ListRoomLightsRequest, ListRoomLightsResponse,
+    PutRoomLightRequest, PutRoomLightResponse, RoomLight, SaveSceneRequest, SaveSceneResponse,
+    Scene as SceneProto, SetHouseModeRequest, SetHouseModeResponse, StartSceneRequest,
+    StartSceneResponse, UndoSceneRequest, UndoSceneResponse,
 };
 use tokio::sync::{mpsc, oneshot};
 use tonic::{Request, Response, Status};
 
-use crate::room_light::{self, valid_room_id};
+use crate::dir::valid_id;
+use crate::room_light;
+use crate::scene::{HouseMode, Scene};
 
 type Reply<T> = oneshot::Sender<Result<T, Status>>;
 
@@ -22,6 +27,28 @@ pub enum Task {
     /// The settings are checked already.
     PutRoomLight(Box<room_light::Config>, Reply<RoomLight>),
     DeleteRoomLight(String, Reply<bool>),
+    House(HouseTask, Reply<House>),
+    SaveScene(Box<SaveScene>, Reply<SceneProto>),
+    /// The id, and who asked.
+    DeleteScene(String, String, Reply<bool>),
+}
+
+/// These all answer with how the house is afterwards.
+#[derive(Debug)]
+pub enum HouseTask {
+    Look,
+    SetMode { mode: HouseMode, by: String },
+    Start { scene: String, by: String },
+    Undo { by: String },
+}
+
+#[derive(Debug)]
+pub struct SaveScene {
+    /// Not checked. Without an id, it is a new one.
+    pub scene: Scene,
+    /// Lamps to save as they look now, instead of the scene's own.
+    pub capture: Vec<String>,
+    pub by: String,
 }
 
 #[derive(Debug)]
@@ -42,6 +69,10 @@ impl Api {
         let (reply, answer) = oneshot::channel();
         self.engine.send(task(reply)).await.map_err(|_| gone(()))?;
         answer.await.map_err(|_| gone(()))?
+    }
+
+    async fn house(&self, task: HouseTask) -> Result<House, Status> {
+        self.ask(|reply| Task::House(task, reply)).await
     }
 }
 
@@ -76,10 +107,83 @@ impl AutomationService for Api {
     ) -> Result<Response<DeleteRoomLightResponse>, Status> {
         let room = request.into_inner().room;
         // It names a file.
-        if !valid_room_id(&room) {
+        if !valid_id(&room) {
             return Err(Status::invalid_argument("not a room id"));
         }
         let deleted = self.ask(|reply| Task::DeleteRoomLight(room, reply)).await?;
         Ok(Response::new(DeleteRoomLightResponse { deleted }))
+    }
+
+    async fn get_house(
+        &self,
+        _request: Request<GetHouseRequest>,
+    ) -> Result<Response<GetHouseResponse>, Status> {
+        let house = Some(self.house(HouseTask::Look).await?);
+        Ok(Response::new(GetHouseResponse { house }))
+    }
+
+    async fn set_house_mode(
+        &self,
+        request: Request<SetHouseModeRequest>,
+    ) -> Result<Response<SetHouseModeResponse>, Status> {
+        let SetHouseModeRequest { mode, requested_by } = request.into_inner();
+        let mode = mode.parse().map_err(Status::invalid_argument)?;
+        let by = requested_by;
+        let house = Some(self.house(HouseTask::SetMode { mode, by }).await?);
+        Ok(Response::new(SetHouseModeResponse { house }))
+    }
+
+    async fn start_scene(
+        &self,
+        request: Request<StartSceneRequest>,
+    ) -> Result<Response<StartSceneResponse>, Status> {
+        let StartSceneRequest { id, requested_by } = request.into_inner();
+        let task = HouseTask::Start {
+            scene: id,
+            by: requested_by,
+        };
+        let house = Some(self.house(task).await?);
+        Ok(Response::new(StartSceneResponse { house }))
+    }
+
+    async fn undo_scene(
+        &self,
+        request: Request<UndoSceneRequest>,
+    ) -> Result<Response<UndoSceneResponse>, Status> {
+        let by = request.into_inner().requested_by;
+        let house = Some(self.house(HouseTask::Undo { by }).await?);
+        Ok(Response::new(UndoSceneResponse { house }))
+    }
+
+    async fn save_scene(
+        &self,
+        request: Request<SaveSceneRequest>,
+    ) -> Result<Response<SaveSceneResponse>, Status> {
+        let request = request.into_inner();
+        let save = SaveScene {
+            scene: serde_json::from_str(&request.config_json)
+                .map_err(|e| Status::invalid_argument(e.to_string()))?,
+            capture: request.capture,
+            by: request.requested_by,
+        };
+        let scene = self
+            .ask(|reply| Task::SaveScene(Box::new(save), reply))
+            .await?;
+        Ok(Response::new(SaveSceneResponse { scene: Some(scene) }))
+    }
+
+    async fn delete_scene(
+        &self,
+        request: Request<DeleteSceneRequest>,
+    ) -> Result<Response<DeleteSceneResponse>, Status> {
+        let DeleteSceneRequest { id, requested_by } = request.into_inner();
+        // It names a file.
+        if !valid_id(&id) {
+            return Err(Status::invalid_argument("not a scene id"));
+        }
+        let deleted = self
+            .ask(|reply| Task::DeleteScene(id, requested_by, reply))
+            .await?;
+        Ok(Response::new(DeleteSceneResponse { deleted }))
     }
 }

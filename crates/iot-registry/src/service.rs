@@ -71,7 +71,7 @@ impl RegistrySvc {
         let Some(id) = device.id.as_ref().map(|u| u.value.as_str()) else {
             return;
         };
-        let subject = match iot_proto::subjects::device_state(&device.integration, id, "_device") {
+        let subject = match device_subject(&device.integration, id) {
             Ok(s) => s,
             Err(e) => {
                 error!(error = %e, "bad device subject");
@@ -86,6 +86,15 @@ impl RegistrySvc {
             error!(error = %e, subject, "bus publish failed");
         }
     }
+}
+
+/// Where a changed device is announced; open panels then read it again.
+fn device_subject(
+    integration: &str,
+    id: &str,
+) -> Result<String, iot_proto::subjects::SubjectError> {
+    // Ids are uppercase, subjects lowercase.
+    iot_proto::subjects::device_state(integration, &id.to_lowercase(), "_device")
 }
 
 #[tonic::async_trait]
@@ -308,5 +317,19 @@ fn map_repo_err(e: RepoError) -> Status {
         RepoError::Invalid(why) => Status::invalid_argument(why),
         RepoError::Sqlx(err) => Status::internal(format!("storage: {err}")),
         RepoError::Json(err) => Status::internal(format!("serde: {err}")),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    #[test]
+    fn a_changed_device_is_announced_under_its_id() {
+        let id = iot_core::DeviceId::new().to_string();
+        let subject = super::device_subject("zigbee2mqtt", &id).unwrap();
+        assert_eq!(
+            subject,
+            format!("device.zigbee2mqtt.{}._device.state", id.to_lowercase())
+        );
     }
 }

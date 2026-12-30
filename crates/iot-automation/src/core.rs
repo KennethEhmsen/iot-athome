@@ -4,22 +4,25 @@
 //! [`Actuator`] sends what rules publish. Everything happens in one task, one
 //! event at a time, so a rule never sees half a change.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use iot_audit::AuditLog;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tracing::{debug, error, info, warn};
 
 use crate::expr::{eval_bool_with_timeout, Expr, Vars};
-use crate::room_light::{self, Outcome, Room, Status, Surroundings};
+use crate::look::{self, Look};
+use crate::room_light::{self, Outcome, Room, Status, Surroundings, CONFIRM_WITHIN};
 use crate::rule::{same_value, Fire, Mode, RawAction, Rule, StateTrigger, Trigger};
+use crate::scene::{self, HouseMode, Scene, Setting};
 use crate::store::{Holds, Run, Store, Trace};
 use crate::template::interpolate;
-use crate::time::{next_clock_time, next_sun_event, sun_elevation, Location};
+use crate::time::{next_clock_time, next_sun_event, sun_elevation, Location, Span};
 
 /// A clock time or sunset missed by more than this is skipped. A light meant
 /// for 22:30 shouldn't come on when the machine starts next morning.
@@ -38,6 +41,9 @@ const MAX_QUEUED: usize = 10;
 
 /// How often the time is saved when nothing happens.
 const SAVE_CLOCK_EVERY: TimeDelta = TimeDelta::seconds(30);
+
+/// What the voice service sends for "activate the … scene".
+const SCENE_INTENT: &str = "command.intent.scenes.activate";
 
 /// Where failed actions are reported, and paused rules.
 const DLQ_SUBJECT: &str = "sys.automation.dlq";
@@ -59,6 +65,31 @@ struct Seen {
     at: DateTime<Utc>,
 }
 
+/// Something that happened in the engine itself, and that rules can wake on.
+#[derive(Debug, Clone, PartialEq)]
+enum News {
+    Scene(String),
+    House(HouseMode),
+}
+
+/// How things were before the last scene.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+struct Undo {
+    scene: String,
+    lights: BTreeMap<String, Setting>,
+    /// If the scene changed it.
+    house: Option<HouseMode>,
+}
+
+/// A lamp that a scene has set and that hasn't obeyed yet.
+#[derive(Debug, Clone)]
+struct Unconfirmed {
+    setting: Setting,
+    transition: Option<Span>,
+    until: DateTime<Utc>,
+    retried: bool,
+}
+
 /// How a stretch of actions ended.
 enum Stretch {
     Done,
@@ -77,6 +108,16 @@ pub struct Core<A, Z> {
     audit: Option<Arc<AuditLog>>,
     rules: Vec<Arc<Rule>>,
     rooms: Vec<Room>,
+    scenes: Vec<Scene>,
+    house: HouseMode,
+    undo: Option<Undo>,
+    unconfirmed: BTreeMap<String, Unconfirmed>,
+    /// Lamps that didn't obey the last scene.
+    silent: Vec<String>,
+    /// The scene that was started last.
+    last_scene: String,
+    /// Not told to the rules yet.
+    news: VecDeque<News>,
     seen: HashMap<String, Seen>,
     /// `becomes_true` rules that have fired and not been false since.
     fired: HashSet<String>,
@@ -133,6 +174,8 @@ where
             holds: store.holds().await?,
             runs,
             last_tick: store.last_tick().await?,
+            house: store.recall("house").await?.unwrap_or_default(),
+            undo: store.recall("undo").await?.flatten(),
             out,
             tz,
             location,
@@ -140,6 +183,11 @@ where
             audit,
             rules: Vec::new(),
             rooms: Vec::new(),
+            scenes: Vec::new(),
+            unconfirmed: BTreeMap::new(),
+            silent: Vec::new(),
+            last_scene: String::new(),
+            news: VecDeque::new(),
             seen: HashMap::new(),
             schedule: HashMap::new(),
             recent_messages: HashMap::new(),
@@ -327,12 +375,8 @@ where
             }
         }
         if !sent.is_empty() {
-            if let Some(audit) = &self.audit {
-                let entry = json!({ "room": room, "reason": outcome.reason, "sent": sent });
-                if let Err(e) = audit.append("automation.room_light", entry).await {
-                    warn!(room, error = %e, "audit append failed");
-                }
-            }
+            let entry = json!({ "room": room, "reason": outcome.reason, "sent": sent });
+            self.audit_entry("automation.room_light", entry).await;
         }
         if outcome.reason.is_none() && failed.is_none() {
             return;
@@ -352,6 +396,331 @@ where
             }),
         };
         log_error(self.store.add_trace(&format!("room:{room}"), &trace).await);
+    }
+
+    // ---------------------------------------------------------- scenes
+
+    pub fn set_scenes(&mut self, scenes: Vec<Scene>) {
+        info!(scenes = scenes.len(), "scenes in use");
+        self.scenes = scenes;
+    }
+
+    /// How each scene is doing, by id.
+    pub fn scene_status(&self) -> HashMap<String, scene::Status> {
+        self.scenes
+            .iter()
+            .map(|s| {
+                let status = scene::Status {
+                    active: self.is_active(s),
+                    silent: if s.id == self.last_scene {
+                        self.silent.clone()
+                    } else {
+                        Vec::new()
+                    },
+                };
+                (s.id.clone(), status)
+            })
+            .collect()
+    }
+
+    /// The scene that [`Self::undo`] would undo.
+    pub fn undoable(&self) -> Option<&str> {
+        self.undo.as_ref().map(|u| u.scene.as_str())
+    }
+
+    pub const fn house(&self) -> HouseMode {
+        self.house
+    }
+
+    /// What a lamp last reported.
+    fn look(&self, light: &str) -> Look {
+        let mut look = Look::default();
+        for entity in look::ENTITIES {
+            let subject = format!("device.{}.{entity}.state", light.replace('/', "."));
+            if let Some(seen) = self.seen.get(&subject) {
+                look.learn(entity, value_of(&seen.payload));
+            }
+        }
+        look
+    }
+
+    fn obeys(&self, light: &str, setting: &Setting) -> bool {
+        let (look, want) = (self.look(light), setting.look());
+        look.on == want.on && look.fits(&want)
+    }
+
+    fn is_active(&self, scene: &Scene) -> bool {
+        !scene.lights.is_empty()
+            && scene.lights.iter().all(|(l, s)| self.obeys(l, s))
+            && scene.house.is_none_or(|mode| mode == self.house)
+    }
+
+    /// The settings that give these lamps the look they have now.
+    ///
+    /// # Errors
+    /// One of them hasn't reported.
+    pub fn settings_now(&self, lights: &[String]) -> Result<BTreeMap<String, Setting>, String> {
+        lights
+            .iter()
+            .map(|light| {
+                Setting::from_look(&self.look(light))
+                    .map(|setting| (light.clone(), setting))
+                    .ok_or_else(|| format!("{light} has not reported whether it is on"))
+            })
+            .collect()
+    }
+
+    /// Set the lamps of the scene `id`. `by` says who asked, for the trace.
+    ///
+    /// # Errors
+    /// There is no such scene, or the bus is down.
+    pub async fn start_scene(&mut self, id: &str, by: &str, now: DateTime<Utc>) -> Result<()> {
+        self.begin_scene(id, by, now).await?;
+        self.spread_news(now).await;
+        Ok(())
+    }
+
+    /// [`Self::start_scene`], but the rules hear of it later. A rule that is
+    /// running can't start another one in the middle.
+    async fn begin_scene(&mut self, id: &str, by: &str, now: DateTime<Utc>) -> Result<()> {
+        let scene = self
+            .scenes
+            .iter()
+            .find(|s| s.id == id)
+            .cloned()
+            .ok_or_else(|| anyhow!("there is no scene `{id}`"))?;
+        // Starting a scene twice must not make it its own past.
+        if !self.is_active(&scene) {
+            let undo = Undo {
+                scene: scene.id.clone(),
+                lights: scene
+                    .lights
+                    .keys()
+                    .filter_map(|l| Some((l.clone(), Setting::from_look(&self.look(l))?)))
+                    .collect(),
+                house: scene.house.map(|_| self.house),
+            };
+            self.set_undo(Some(undo)).await;
+        }
+        self.last_scene.clone_from(&scene.id);
+        if let Some(mode) = scene.house {
+            self.change_house(mode, by, now).await;
+        }
+        let result = self
+            .set_lights(&scene.id, by, &scene.lights, scene.transition, now)
+            .await;
+        self.news.push_back(News::Scene(scene.id));
+        result
+    }
+
+    /// Give the lamps the look they had before the last scene.
+    ///
+    /// # Errors
+    /// There is nothing to undo, or the bus is down.
+    pub async fn undo(&mut self, by: &str, now: DateTime<Utc>) -> Result<()> {
+        let undo = self
+            .undo
+            .clone()
+            .ok_or_else(|| anyhow!("there is no scene to undo"))?;
+        let by = format!("undo by {by}");
+        self.set_lights(&undo.scene, &by, &undo.lights, None, now)
+            .await?;
+        self.set_undo(None).await;
+        if let Some(mode) = undo.house {
+            self.change_house(mode, &by, now).await;
+        }
+        self.spread_news(now).await;
+        Ok(())
+    }
+
+    async fn set_undo(&mut self, undo: Option<Undo>) {
+        log_error(self.store.remember("undo", &json!(undo)).await);
+        self.undo = undo;
+    }
+
+    /// Change the house mode. `by` says who asked, for the audit log.
+    pub async fn set_house(&mut self, mode: HouseMode, by: &str, now: DateTime<Utc>) {
+        self.change_house(mode, by, now).await;
+        self.spread_news(now).await;
+    }
+
+    async fn change_house(&mut self, mode: HouseMode, by: &str, now: DateTime<Utc>) {
+        if mode == self.house {
+            return;
+        }
+        info!(mode = mode.as_str(), by, "house mode");
+        self.house = mode;
+        log_error(self.store.remember("house", &json!(mode)).await);
+        self.audit_entry("automation.house", json!({ "mode": mode, "by": by }))
+            .await;
+        self.trace_as("house", by, Ok(json!({ "mode": mode })), now)
+            .await;
+        self.news.push_back(News::House(mode));
+    }
+
+    async fn set_lights(
+        &mut self,
+        scene: &str,
+        by: &str,
+        lights: &BTreeMap<String, Setting>,
+        transition: Option<Span>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        for ix in 0..self.rooms.len() {
+            let room = &mut self.rooms[ix];
+            if room.config.lights.iter().any(|l| lights.contains_key(l)) {
+                room.hands_off(now);
+                let (id, state) = (room.config.room.clone(), json!(room.state));
+                log_error(self.store.set_room_state(&id, &state).await);
+            }
+        }
+        self.unconfirmed.clear();
+        self.silent.clear();
+        let mut sent = Vec::new();
+        let mut result = Ok(());
+        // One lamp that fails must not keep the others from changing.
+        for (light, setting) in lights {
+            match self.set_light(light, setting, transition, &mut sent).await {
+                Ok(()) if self.obeys(light, setting) => {}
+                Ok(()) => {
+                    let until =
+                        now + CONFIRM_WITHIN + transition.map_or(TimeDelta::zero(), |t| t.0);
+                    self.unconfirmed.insert(
+                        light.clone(),
+                        Unconfirmed {
+                            setting: *setting,
+                            transition,
+                            until,
+                            retried: false,
+                        },
+                    );
+                }
+                Err(e) => result = Err(e),
+            }
+        }
+        let entry = json!({ "scene": scene, "by": by, "sent": sent });
+        self.audit_entry("automation.scene", entry).await;
+        let detail = result
+            .as_ref()
+            .map(|()| json!({ "sent": sent }))
+            .map_err(|e| format!("{e:#}"));
+        self.trace_as(&format!("scene:{scene}"), by, detail, now)
+            .await;
+        result
+    }
+
+    async fn set_light(
+        &self,
+        light: &str,
+        setting: &Setting,
+        transition: Option<Span>,
+        sent: &mut Vec<Value>,
+    ) -> Result<()> {
+        let command = setting.command(light, transition).map_err(|e| anyhow!(e))?;
+        self.send(
+            &command.subject,
+            "iot.device.v1.Command",
+            command.payload,
+            sent,
+        )
+        .await
+    }
+
+    /// A lamp reported. If it did what the scene asked, stop waiting for it:
+    /// what it does from now on is somebody else's doing.
+    fn confirm_lights(&mut self, subject: &str) {
+        let concerns = |light: &str| {
+            subject
+                .strip_prefix("device.")
+                .and_then(|s| s.strip_prefix(light.replace('/', ".").as_str()))
+                .is_some_and(|rest| rest.starts_with('.'))
+        };
+        self.silent.retain(|l| !concerns(l));
+        let done: Vec<_> = self
+            .unconfirmed
+            .iter()
+            .filter(|(l, u)| concerns(l) && self.obeys(l, &u.setting))
+            .map(|(l, _)| l.clone())
+            .collect();
+        for light in done {
+            self.unconfirmed.remove(&light);
+        }
+    }
+
+    /// Ask lamps that didn't obey a scene once more, then give up on them.
+    async fn retry_lights(&mut self, now: DateTime<Utc>) {
+        let due: Vec<_> = self
+            .unconfirmed
+            .iter()
+            .filter(|(_, u)| u.until <= now)
+            .map(|(l, u)| (l.clone(), u.clone()))
+            .collect();
+        for (light, mut late) in due {
+            if late.retried {
+                warn!(light, "a lamp does not answer");
+                self.unconfirmed.remove(&light);
+                self.silent.push(light);
+                continue;
+            }
+            let result = self
+                .set_light(&light, &late.setting, late.transition, &mut Vec::new())
+                .await;
+            if let Err(e) = result {
+                warn!(light, error = %format!("{e:#}"), "could not set a light");
+            }
+            late.retried = true;
+            late.until = now + CONFIRM_WITHIN + late.transition.map_or(TimeDelta::zero(), |t| t.0);
+            self.unconfirmed.insert(light, late);
+        }
+    }
+
+    /// Wake the rules that wait for what just happened here. What they do may
+    /// be news, too; a circle ends when a rule runs too often.
+    async fn spread_news(&mut self, now: DateTime<Utc>) {
+        while let Some(news) = self.news.pop_front() {
+            let (trigger, payload) = match news {
+                News::Scene(id) => (Trigger::Scene(id.clone()), json!({ "scene": id })),
+                News::House(mode) => (Trigger::House(mode), json!({ "house": mode })),
+            };
+            for rule in self.rules.clone() {
+                if rule.triggers.contains(&trigger) {
+                    self.wake(&rule, &trigger.to_string(), &payload, false, now)
+                        .await;
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn audit_entry(&self, kind: &str, entry: Value) {
+        if let Some(audit) = &self.audit {
+            if let Err(e) = audit.append(kind, entry).await {
+                warn!(kind, error = %e, "audit append failed");
+            }
+        }
+    }
+
+    /// Trace something that isn't a rule.
+    async fn trace_as(
+        &self,
+        id: &str,
+        trigger: &str,
+        result: Result<Value, String>,
+        now: DateTime<Utc>,
+    ) {
+        let (outcome, reason, detail) = match result {
+            Ok(detail) => ("ran", String::new(), detail),
+            Err(reason) => ("failed", reason, json!({})),
+        };
+        let trace = Trace {
+            first_at: now,
+            last_at: now,
+            times: 1,
+            trigger: trigger.to_owned(),
+            outcome: outcome.to_owned(),
+            reason,
+            detail,
+        };
+        log_error(self.store.add_trace(id, &trace).await);
     }
 
     /// After a rules change or restart: does the value still meet a `for:`
@@ -396,7 +765,11 @@ where
             Trigger::Sun { event, offset } => {
                 next_sun_event(self.location?, *event, after - offset.0).map(|t| t + offset.0)
             }
-            Trigger::Subject(_) | Trigger::State(_) | Trigger::Event { .. } => None,
+            Trigger::Subject(_)
+            | Trigger::State(_)
+            | Trigger::Event { .. }
+            | Trigger::Scene(_)
+            | Trigger::House(_) => None,
         }
     }
 
@@ -413,7 +786,12 @@ where
         } else {
             None
         };
+        self.confirm_lights(subject);
         self.step_rooms(Some(subject), now).await;
+        if subject == SCENE_INTENT {
+            let spoken = payload["args"]["target"].as_str().unwrap_or_default();
+            self.start_spoken_scene(spoken, now).await;
+        }
         let value = value_of(&payload);
         for rule in self.rules.clone() {
             if !rule.triggers_on(subject) {
@@ -445,7 +823,11 @@ where
                             !same_value(before, value)
                         }
                     }),
-                    Trigger::State(_) | Trigger::At { .. } | Trigger::Sun { .. } => false,
+                    Trigger::State(_)
+                    | Trigger::At { .. }
+                    | Trigger::Sun { .. }
+                    | Trigger::Scene(_)
+                    | Trigger::House(_) => false,
                 };
                 if wakes && woken.is_none() {
                     woken = Some(trigger);
@@ -456,11 +838,24 @@ where
                 self.wake(&rule, subject, &payload, dedup, now).await;
             }
         }
+        self.spread_news(now).await;
+    }
+
+    async fn start_spoken_scene(&mut self, spoken: &str, now: DateTime<Utc>) {
+        let Some(scene) = self.scenes.iter().find(|s| s.is_called(spoken)) else {
+            warn!(spoken, "no scene has that name");
+            return;
+        };
+        let id = scene.id.clone();
+        if let Err(e) = self.begin_scene(&id, "voice", now).await {
+            warn!(scene = id, error = %format!("{e:#}"), "could not start the scene");
+        }
     }
 
     /// Time has passed. Call about once a second.
     pub async fn tick(&mut self, now: DateTime<Utc>) {
         self.step_rooms(None, now).await;
+        self.retry_lights(now).await;
         let due: Vec<_> = self
             .holds
             .iter()
@@ -524,6 +919,7 @@ where
                 self.advance(&rule, run, now).await;
             }
         }
+        self.spread_news(now).await;
 
         if any_due
             || self
@@ -671,7 +1067,7 @@ where
 
     /// Do actions from `run.step` on.
     async fn stretch(
-        &self,
+        &mut self,
         rule: &Rule,
         run: &mut Run,
         now: DateTime<Utc>,
@@ -695,6 +1091,17 @@ where
                         level,
                         &interpolate(message, &run.trigger, &run.payload),
                     );
+                    continue;
+                }
+                RawAction::Scene(id) => {
+                    sent.push(json!({ "scene": id }));
+                    self.begin_scene(id, &format!("rule {}", rule.id), now)
+                        .await
+                }
+                RawAction::House(mode) => {
+                    sent.push(json!({ "house": mode }));
+                    self.change_house(*mode, &format!("rule {}", rule.id), now)
+                        .await;
                     continue;
                 }
                 RawAction::Light(light) => {
@@ -782,6 +1189,7 @@ where
             inputs,
             now: self.local(now),
             sun_elevation: self.location.map(|at| sun_elevation(at, now)),
+            house: self.house,
         }
     }
 
@@ -909,11 +1317,8 @@ where
     }
 
     async fn record(&self, rule: &Rule, trigger: &str, sent: &Value) {
-        let Some(audit) = &self.audit else { return };
         let entry = json!({ "rule_id": rule.id, "trigger": trigger, "sent": sent });
-        if let Err(e) = audit.append("automation.rule_fired", entry).await {
-            warn!(rule = %rule.id, error = %e, "audit append failed");
-        }
+        self.audit_entry("automation.rule_fired", entry).await;
     }
 
     async fn dead_letter(&self, rule: &Rule, trigger: &str, reason: &str, now: DateTime<Utc>) {
@@ -984,6 +1389,7 @@ fn detail(vars: &Vars) -> Value {
         "value": value_of(&vars.payload),
         "inputs": inputs,
         "time": vars.now.format("%H:%M").to_string(),
+        "house": vars.house,
         "sun_elevation": vars.sun_elevation.map(|e| (e * 10.0).round() / 10.0),
     })
 }
@@ -1478,6 +1884,175 @@ mod tests {
         assert_eq!(status.phase, room_light::Phase::Manual);
         let traces = house.core.store.traces("room:hall", 50).await.unwrap();
         assert_eq!(traces.len(), 4);
+    }
+
+    // --------------------------------------------- scenes and the house
+
+    const LAMP_SWITCH: &str = "device.zigbee2mqtt.lamp.switch.state";
+    const LAMP_LEVEL: &str = "device.zigbee2mqtt.lamp.brightness.state";
+
+    impl House {
+        /// `film`: the lamp at 15 %. `night`: the lamp off, and night mode.
+        async fn with_scenes(rules: &[&str]) -> Self {
+            let mut house = Self::new(rules).await;
+            house.core.set_scenes(scenes());
+            house.report(LAMP_SWITCH, true).await;
+            house.report(LAMP_LEVEL, 80).await;
+            house
+        }
+
+        async fn start_scene(&mut self, id: &str) {
+            self.core.start_scene(id, "test", self.now).await.unwrap();
+        }
+
+        /// The values of the light commands since last asked.
+        fn looks(&self) -> Vec<Value> {
+            self.spy
+                .sent
+                .lock()
+                .unwrap()
+                .drain(..)
+                .map(|(_, p)| p["value"].clone())
+                .collect()
+        }
+    }
+
+    fn scenes() -> Vec<Scene> {
+        [
+            "id: film\nname: Film\nlights: { zigbee2mqtt/lamp: { brightness: 15 } }",
+            "id: night\nname: Good night\nhouse: night\nlights: { zigbee2mqtt/lamp: { on: false } }",
+        ]
+        .map(|yaml| serde_yaml::from_str(yaml).unwrap())
+        .to_vec()
+    }
+
+    #[tokio::test]
+    async fn a_scene_is_active_until_a_lamp_changes_and_can_be_undone() {
+        let mut house = House::with_scenes(&[]).await;
+        house.start_scene("film").await;
+        assert_eq!(house.looks(), [json!({ "on": true, "brightness": 15.0 })]);
+        assert!(!house.core.scene_status()["film"].active);
+        house.report(LAMP_LEVEL, 15.3).await;
+        assert!(house.core.scene_status()["film"].active);
+        // Pressed again. That doesn't make the scene its own past.
+        house.start_scene("film").await;
+        house.looks();
+        house.pass(20).await;
+        assert!(house.looks().is_empty(), "the lamp has answered");
+
+        house.restart_after(1).await;
+        house.core.set_scenes(scenes());
+        assert_eq!(house.core.undoable(), Some("film"));
+        house.core.undo("test", house.now).await.unwrap();
+        assert_eq!(house.looks(), [json!({ "on": true, "brightness": 80.0 })]);
+        assert!(house.core.undo("test", house.now).await.is_err());
+        house.report(LAMP_LEVEL, 80).await;
+        assert!(!house.core.scene_status()["film"].active);
+    }
+
+    #[tokio::test]
+    async fn a_lamp_that_does_not_answer_is_asked_once_more_and_then_named() {
+        let mut house = House::with_scenes(&[]).await;
+        house.start_scene("film").await;
+        house.pass(30).await;
+        assert_eq!(house.looks().len(), 2);
+        assert_eq!(
+            house.core.scene_status()["film"].silent,
+            ["zigbee2mqtt/lamp"]
+        );
+        house.report(LAMP_LEVEL, 50).await;
+        assert!(house.core.scene_status()["film"].silent.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_change_right_after_the_scene_is_not_overruled() {
+        let mut house = House::with_scenes(&[]).await;
+        house.start_scene("film").await;
+        house.report(LAMP_LEVEL, 15).await;
+        house.report(LAMP_LEVEL, 60).await;
+        house.looks();
+        house.pass(30).await;
+        assert!(house.looks().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_scene_is_saved_from_how_the_lamps_are() {
+        let mut house = House::with_scenes(&[]).await;
+        let color = json!({ "hue": 30, "saturation": 70 });
+        house
+            .report("device.zigbee2mqtt.lamp.color.state", color)
+            .await;
+        let lamp = "zigbee2mqtt/lamp".to_owned();
+        let now = house.core.settings_now(std::slice::from_ref(&lamp));
+        assert_eq!(
+            json!(now.unwrap()),
+            json!({ "zigbee2mqtt/lamp":
+                { "on": true, "brightness": 80.0, "color": { "hue": 30.0, "saturation": 70.0 } } })
+        );
+        house.report(LAMP_SWITCH, false).await;
+        let now = house.core.settings_now(&[lamp]);
+        assert_eq!(
+            json!(now.unwrap()),
+            json!({ "zigbee2mqtt/lamp": { "on": false } })
+        );
+        let unknown = house.core.settings_now(&["zigbee2mqtt/new".into()]);
+        assert!(unknown.unwrap_err().contains("has not reported"));
+    }
+
+    #[tokio::test]
+    async fn voice_starts_a_scene_and_rules_hear_of_it() {
+        let on_night = "id: a\ntriggers: [{ house: night }]\nactions: [!scene film]";
+        let on_film = format!(
+            "id: b\ntriggers: [{{ scene: film }}]\nwhen: house.mode == 'night'\nactions: [{ON}, !house home]"
+        );
+        let mut house = House::with_scenes(&[on_night, &on_film]).await;
+        let say = |target: &str| json!({ "args": { "target": target } });
+        let now = house.now;
+        house.core.on_message(SCENE_INTENT, say("party"), now).await;
+        assert!(house.sent().is_empty());
+        house
+            .core
+            .on_message(SCENE_INTENT, say("good night"), now)
+            .await;
+        assert_eq!(house.sent(), ["light", "light", "on"]);
+        assert_eq!(house.core.house(), HouseMode::Home);
+
+        house.core.set_house(HouseMode::Away, "test", now).await;
+        house.restart_after(1).await;
+        assert_eq!(house.core.house(), HouseMode::Away);
+    }
+
+    #[tokio::test]
+    async fn scenes_that_start_each_other_stop() {
+        let mut house = House::with_scenes(&[
+            "id: a\ntriggers: [{ scene: film }]\nactions: [!scene night]",
+            "id: b\ntriggers: [{ scene: night }]\nactions: [!scene film]",
+        ])
+        .await;
+        house.start_scene("film").await;
+        assert!(house.sent().len() < 200);
+        assert_eq!(house.traces().await[0].0, "skipped");
+    }
+
+    #[tokio::test]
+    async fn a_scene_takes_the_room_over_even_while_it_is_turning_on() {
+        let mut house = House::with_scenes(&[]).await;
+        house.report(LAMP_SWITCH, false).await;
+        let config: room_light::Config = serde_yaml::from_str(&format!(
+            "room: hall\noccupied_by: [{MOTION}]\nlights: [zigbee2mqtt/lamp]\nonly_when_dark: false"
+        ))
+        .unwrap();
+        house.core.set_rooms(vec![config], house.now).await.unwrap();
+        house.report(MOTION, true).await;
+        assert_eq!(house.looks()[0]["brightness"], 80.0);
+        // Before the lamp has answered the room.
+        house.start_scene("film").await;
+        house.report(LAMP_SWITCH, true).await;
+        house.report(LAMP_LEVEL, 15).await;
+        house.looks();
+        house.pass(600).await;
+        assert!(house.looks().is_empty(), "the room leaves the scene alone");
+        assert!(house.core.scene_status()["film"].active);
     }
 
     // ------------------------------------------- the weather examples

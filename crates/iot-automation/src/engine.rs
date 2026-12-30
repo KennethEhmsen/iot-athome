@@ -15,7 +15,7 @@ use chrono::{DateTime, Local, Utc};
 use futures::StreamExt as _;
 use iot_audit::AuditLog;
 use iot_bus::Bus;
-use iot_proto_core::iot::automation::v1::RoomLight;
+use iot_proto_core::iot::automation::v1::{House, RoomLight, Scene as SceneProto};
 use iot_proto_core::iot::device::v1::EntityState;
 use prost::Message as _;
 use serde_json::json;
@@ -23,11 +23,12 @@ use tokio::sync::mpsc;
 use tonic::Status;
 use tracing::{debug, info, warn};
 
-use crate::api::Task;
+use crate::api::{HouseTask, SaveScene, Task};
 use crate::core::{Actuator, Core};
 use crate::dir::Dir;
 use crate::room_light;
 use crate::rule::{Rule, RuleDir};
+use crate::scene::{self, Scene};
 use crate::store::Store;
 use crate::time::Location;
 
@@ -42,11 +43,18 @@ enum Source {
     Dir(RuleDir),
 }
 
+/// What the panel can change. Each is `None` if this engine doesn't do that.
+#[derive(Debug, Default)]
+struct Dirs {
+    rooms: Option<Dir<room_light::Config>>,
+    scenes: Option<Dir<Scene>>,
+}
+
 /// A configured engine; [`Engine::run`] starts it.
 #[derive(Debug)]
 pub struct Engine {
     source: Source,
-    rooms: Option<Dir<room_light::Config>>,
+    dirs: Dirs,
     tasks: Option<mpsc::Receiver<Task>>,
     bus: Bus,
     audit: Option<Arc<AuditLog>>,
@@ -75,7 +83,7 @@ impl Engine {
     pub fn new(rules: Vec<Rule>, bus: Bus) -> Self {
         Self {
             source: Source::Fixed(rules),
-            rooms: None,
+            dirs: Dirs::default(),
             tasks: None,
             bus,
             audit: None,
@@ -103,7 +111,14 @@ impl Engine {
     /// Light rooms as the files in `dir` say, and follow changes to it.
     #[must_use]
     pub fn with_rooms(mut self, dir: Dir<room_light::Config>) -> Self {
-        self.rooms = Some(dir);
+        self.dirs.rooms = Some(dir);
+        self
+    }
+
+    /// Offer the scenes in `dir`, and follow changes to it.
+    #[must_use]
+    pub fn with_scenes(mut self, dir: Dir<Scene>) -> Self {
+        self.dirs.scenes = Some(dir);
         self
     }
 
@@ -143,7 +158,7 @@ impl Engine {
     pub async fn run(self) -> Result<()> {
         let Self {
             mut source,
-            mut rooms,
+            mut dirs,
             mut tasks,
             bus,
             audit,
@@ -155,7 +170,7 @@ impl Engine {
             Some(store) => store,
             None => Store::in_memory().await.context("open in-memory store")?,
         };
-        let mut core = Core::new(bus.clone(), Local, location, store, audit.clone())
+        let mut core = Core::new(bus.clone(), Local, location, store, audit)
             .await
             .context("read the automation database")?;
 
@@ -184,7 +199,10 @@ impl Engine {
         core.set_rules(rules, clock())
             .await
             .context("start rules")?;
-        if let Some(dir) = &mut rooms {
+        if let Some(dir) = &mut dirs.scenes {
+            reload_scenes(dir, &mut core)?;
+        }
+        if let Some(dir) = &mut dirs.rooms {
             let configs = dir.poll().context("read room lights")?.unwrap_or_default();
             core.set_rooms(configs, clock())
                 .await
@@ -212,10 +230,15 @@ impl Engine {
                     .await;
                 }
                 Some(task) = next_task(&mut tasks) => {
-                    do_task(task, rooms.as_mut(), &mut core, audit.as_deref(), clock()).await;
+                    do_task(task, &mut dirs, &mut core, clock()).await;
                 }
                 _ = second.tick() => {
-                    if let Some(dir) = &mut rooms {
+                    if let Some(dir) = &mut dirs.scenes {
+                        if let Err(e) = reload_scenes(dir, &mut core) {
+                            warn!(error = %format!("{e:#}"), "could not change scenes");
+                        }
+                    }
+                    if let Some(dir) = &mut dirs.rooms {
                         if let Err(e) = reload_rooms(dir, &mut core, clock()).await {
                             warn!(error = %format!("{e:#}"), "could not change room lights");
                         }
@@ -258,30 +281,19 @@ async fn reload_rooms(
     Ok(())
 }
 
-async fn do_task(
-    task: Task,
-    dir: Option<&mut Dir<room_light::Config>>,
-    core: &mut Core<Bus, Local>,
-    audit: Option<&AuditLog>,
-    now: DateTime<Utc>,
-) {
-    let failed = |e: anyhow::Error| {
-        warn!(error = %format!("{e:#}"), "could not change room lights");
-        Status::internal(format!("{e:#}"))
-    };
-    let record = |kind: &'static str, entry: serde_json::Value| async move {
-        if let Some(audit) = audit {
-            if let Err(e) = audit.append(kind, entry).await {
-                warn!(error = %e, "audit append failed");
-            }
-        }
-    };
-    let Some(dir) = dir else {
-        return; // Dropping the reply says that nobody is home.
-    };
-    // Whoever asked may have hung up; then nobody needs the answer.
+fn reload_scenes(dir: &mut Dir<Scene>, core: &mut Core<Bus, Local>) -> Result<()> {
+    if let Some(scenes) = dir.poll().context("read the scenes directory")? {
+        core.set_scenes(scenes);
+    }
+    Ok(())
+}
+
+async fn do_task(task: Task, dirs: &mut Dirs, core: &mut Core<Bus, Local>, now: DateTime<Utc>) {
+    // Whoever asked may have hung up; then nobody needs the answer. Dropping
+    // the reply says that nobody is home.
     match task {
         Task::ListRoomLights(reply) => {
+            let Some(dir) = &dirs.rooms else { return };
             let mut status = core.room_status(now);
             let lights = dir
                 .items()
@@ -291,27 +303,146 @@ async fn do_task(
             let _ = reply.send(Ok(lights));
         }
         Task::PutRoomLight(config, reply) => {
+            let Some(dir) = &mut dirs.rooms else { return };
             let result = async {
                 dir.write(&config.room, &serde_yaml::to_string(&config)?)
                     .context("write the room light")?;
                 reload_rooms(dir, core, now).await?;
-                record("automation.room_light_set", json!(config)).await;
+                core.audit_entry("automation.room_light_set", json!(config))
+                    .await;
                 let status = core.room_status(now).remove(&config.room);
                 Ok(to_proto(&config, status))
             };
             let _ = reply.send(result.await.map_err(failed));
         }
         Task::DeleteRoomLight(room, reply) => {
+            let Some(dir) = &mut dirs.rooms else { return };
             let result = async {
                 let deleted = dir.remove(&room).context("remove the room light")?;
                 reload_rooms(dir, core, now).await?;
                 if deleted {
-                    record("automation.room_light_deleted", json!({ "room": room })).await;
+                    core.audit_entry("automation.room_light_deleted", json!({ "room": room }))
+                        .await;
                 }
                 Ok(deleted)
             };
             let _ = reply.send(result.await.map_err(failed));
         }
+        Task::House(task, reply) => {
+            let Some(dir) = &dirs.scenes else { return };
+            let _ = reply.send(do_house_task(task, dir, core, now).await);
+        }
+        Task::SaveScene(save, reply) => {
+            let Some(dir) = &mut dirs.scenes else { return };
+            let _ = reply.send(save_scene(*save, dir, core).await);
+        }
+        Task::DeleteScene(id, by, reply) => {
+            let Some(dir) = &mut dirs.scenes else { return };
+            let result = async {
+                let deleted = dir.remove(&id).context("remove the scene")?;
+                reload_scenes(dir, core)?;
+                if deleted {
+                    let entry = json!({ "scene": id, "by": by });
+                    core.audit_entry("automation.scene_deleted", entry).await;
+                }
+                Ok(deleted)
+            };
+            let _ = reply.send(result.await.map_err(failed));
+        }
+    }
+}
+
+/// For `map_err`.
+#[allow(clippy::needless_pass_by_value)]
+fn failed(e: anyhow::Error) -> Status {
+    let e = format!("{e:#}");
+    warn!(error = e, "could not do what the panel asked");
+    Status::internal(e)
+}
+
+async fn do_house_task(
+    task: HouseTask,
+    dir: &Dir<Scene>,
+    core: &mut Core<Bus, Local>,
+    now: DateTime<Utc>,
+) -> Result<House, Status> {
+    match task {
+        HouseTask::Look => {}
+        HouseTask::SetMode { mode, by } => core.set_house(mode, &by, now).await,
+        HouseTask::Start { scene, by } => {
+            if !dir.items().iter().any(|s| s.id == scene) {
+                return Err(Status::not_found(format!("there is no scene `{scene}`")));
+            }
+            core.start_scene(&scene, &by, now).await.map_err(failed)?;
+        }
+        HouseTask::Undo { by } => {
+            if core.undoable().is_none() {
+                return Err(Status::failed_precondition("there is no scene to undo"));
+            }
+            core.undo(&by, now).await.map_err(failed)?;
+        }
+    }
+    let status = core.scene_status();
+    Ok(House {
+        mode: core.house().as_str().into(),
+        scenes: dir
+            .items()
+            .iter()
+            .map(|s| scene_to_proto(s, status.get(&s.id)))
+            .collect(),
+        undo: core.undoable().unwrap_or_default().into(),
+    })
+}
+
+async fn save_scene(
+    save: SaveScene,
+    dir: &mut Dir<Scene>,
+    core: &mut Core<Bus, Local>,
+) -> Result<SceneProto, Status> {
+    let SaveScene {
+        mut scene,
+        capture,
+        by,
+    } = save;
+    if !capture.is_empty() {
+        scene.lights = core
+            .settings_now(&capture)
+            .map_err(Status::failed_precondition)?;
+    }
+    let taken = |id: &str| dir.items().iter().any(|s| s.id == id);
+    if scene.id.is_empty() {
+        let base = iot_core::slug(&scene.name, "scene");
+        scene.id = (1..100)
+            .map(|n| match n {
+                1 => base.clone(),
+                n => format!("{base}-{n}"),
+            })
+            .find(|id| !taken(id))
+            .ok_or_else(|| Status::invalid_argument("too many scenes with that name"))?;
+    } else if !taken(&scene.id) {
+        return Err(Status::not_found(format!(
+            "there is no scene `{}`",
+            scene.id
+        )));
+    }
+    scene.check().map_err(Status::invalid_argument)?;
+    let result = async {
+        dir.write(&scene.id, &serde_yaml::to_string(&scene)?)
+            .context("write the scene")?;
+        reload_scenes(dir, core)?;
+        let entry = json!({ "scene": scene, "by": by });
+        core.audit_entry("automation.scene_saved", entry).await;
+        Ok(())
+    };
+    result.await.map_err(failed)?;
+    Ok(scene_to_proto(&scene, core.scene_status().get(&scene.id)))
+}
+
+fn scene_to_proto(scene: &Scene, status: Option<&scene::Status>) -> SceneProto {
+    SceneProto {
+        id: scene.id.clone(),
+        config_json: json!(scene).to_string(),
+        status_json: json!(status.cloned().unwrap_or_default()).to_string(),
     }
 }
 

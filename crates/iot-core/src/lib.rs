@@ -6,9 +6,11 @@
 #![forbid(unsafe_code)]
 
 pub mod id;
+pub mod slug;
 pub mod trust;
 
 pub use id::DeviceId;
+pub use slug::slug;
 pub use trust::TrustLevel;
 
 /// Schema version this build of the core speaks natively.

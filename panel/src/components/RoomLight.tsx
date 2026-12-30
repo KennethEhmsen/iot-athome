@@ -7,14 +7,12 @@ import {
   type RoomLightConfig,
   type RoomLightStatus,
 } from "../api/rooms";
+import { lampsIn } from "../lamps";
 import { deviceName, errorText, type DeviceValues } from "../live";
 import { fromMinutes, toMinutes } from "../span";
 import { button, card, field, quietButton } from "./styles";
 
 const POLL_MS = 5_000;
-
-/** Integrations whose lights take a combined on, brightness and fade command. */
-const LIGHT_INTEGRATIONS = ["zigbee2mqtt"];
 
 /** What the engine assumes for settings that are left out. */
 const DEFAULTS = {
@@ -42,7 +40,8 @@ interface Choices {
 
 /** What the room's devices offer. Devices show up once they have reported. */
 function choicesIn(devices: Device[], valuesOf: (d: Device) => DeviceValues | undefined): Choices {
-  const choices: Choices = { sensors: [], lights: [], lux: [] };
+  const lights = lampsIn(devices, valuesOf).map(({ ref, label }) => ({ value: ref, label }));
+  const choices: Choices = { sensors: [], lights, lux: [] };
   for (const d of devices) {
     const label = deviceName(d);
     for (const [key, { value, subject }] of Object.entries(valuesOf(d) ?? {})) {
@@ -50,8 +49,6 @@ function choicesIn(devices: Device[], valuesOf: (d: Device) => DeviceValues | un
         choices.sensors.push({ value: subject, label: `${label} (${key})` });
       } else if (key === "illuminance" && typeof value === "number") {
         choices.lux.push({ value: subject, label: `${label} (now ${value} lux)` });
-      } else if (key === "switch" && LIGHT_INTEGRATIONS.includes(d.integration)) {
-        choices.lights.push({ value: subject.split(".").slice(1, 3).join("/"), label });
       }
     }
   }

@@ -10,16 +10,20 @@ import {
 } from "../api/rooms";
 import { DeviceRow } from "../components/DeviceRow";
 import { RoomForm } from "../components/RoomForm";
+import { SceneButtons, SceneSettings } from "../components/Scenes";
 import { RoomLight } from "../components/RoomLight";
 import { StatusBadge } from "../components/StatusBadge";
 import { card, quietButton } from "../components/styles";
 import { Icon } from "../icons/Icon";
 import type { IconName } from "../icons/names";
+import { lampsIn } from "../lamps";
 import { deviceName, errorText, useLiveDevices } from "../live";
+import { useHouse } from "../useHouse";
 
 export default function Room() {
   const { id = "" } = useParams<{ id: string }>();
   const { devices, valuesOf, replaceDevice, loading, status } = useLiveDevices();
+  const { house, error: houseError, refresh, act } = useHouse();
   const [room, setRoom] = useState<RoomInfo | null | undefined>();
   const [error, setError] = useState<string | null>(null);
 
@@ -49,6 +53,8 @@ export default function Room() {
   }
 
   const inRoom = devices.filter((d) => d.rooms.includes(id));
+  const lamps = lampsIn(inRoom, valuesOf);
+  const scenes = house?.scenes.filter((s) => s.config.room === id) ?? [];
   return (
     <section className="space-y-6">
       <div className="flex items-center gap-3">
@@ -56,6 +62,12 @@ export default function Room() {
         <h2 className="mr-auto text-2xl font-semibold">{room.name}</h2>
         <StatusBadge status={status} />
       </div>
+      {houseError && (
+        <p className="text-sm text-amber-400">Scenes are unavailable ({houseError}).</p>
+      )}
+      {scenes.length > 0 && (
+        <SceneButtons scenes={scenes} undo={house?.undo ?? null} lamps={lamps} act={act} />
+      )}
       {!loading && inRoom.length === 0 && (
         <p className="text-white/60">No devices here yet. Choose them below.</p>
       )}
@@ -64,6 +76,15 @@ export default function Room() {
           <DeviceRow key={d.id} device={d} values={valuesOf(d)} online={status === "open"} />
         ))}
       </ul>
+      {house && (
+        <SceneSettings
+          key={`scenes-${id}`}
+          roomId={id}
+          scenes={scenes}
+          lamps={lamps}
+          onChange={() => void refresh()}
+        />
+      )}
       <RoomLight key={id} roomId={id} devices={devices} valuesOf={valuesOf} />
       <DevicePicker roomId={id} devices={devices} onChange={replaceDevice} />
       <RoomSettings room={room} onChange={setRoom} />

@@ -13,6 +13,7 @@ pub mod auth;
 pub mod commands;
 mod crypto;
 pub mod handlers;
+pub mod house;
 pub mod json;
 pub mod rooms;
 pub mod state;
@@ -231,6 +232,15 @@ pub fn router(state: state::AppState) -> Router {
                 .put(rooms::put_light)
                 .delete(rooms::delete_light),
         )
+        .route("/api/v1/house", get(house::get))
+        .route("/api/v1/house/mode", put(house::set_mode))
+        .route("/api/v1/scenes", post(house::create_scene))
+        .route("/api/v1/house/undo", post(house::undo_scene))
+        .route(
+            "/api/v1/scenes/{id}",
+            put(house::update_scene).delete(house::delete_scene),
+        )
+        .route("/api/v1/scenes/{id}/start", post(house::start_scene))
         // M5a W4.1: optional long-term history. Returns 503 with
         // code `history.disabled` when the host wasn't started with
         // IOT_TIMESCALE_URL (no surprise empty 200s).
