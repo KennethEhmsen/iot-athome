@@ -1,17 +1,13 @@
 //! Matter (CSA) bridge — third WASM plugin (scaffold).
 //!
-//! Phase 2 deliverable per [docs/MATTER-PLAN.md] — the plugin
-//! compiles to `wasm32-wasip2`, registers via `iotctl plugin
-//! install`, and logs every inbound MQTT message to verify the
-//! shim → host → plugin delivery path before the translator (Phase
-//! 3) lands. The translator + state_publisher modules will mirror
-//! the sdr433-adapter shape.
+//! Compiles to `wasm32-wasip2`, installs, and logs inbound MQTT
+//! messages. The translator is step C in docs/MATTER-PLAN.md.
 //!
-//! Architecture: per [ADR-0014], a python-matter-server controller
-//! plus a small Python WS→MQTT shim publish events on
+//! Architecture: per ADR-0014, matterjs-server plus a small WS→MQTT
+//! link publish on
 //! `matter/nodes/<node_id>/endpoints/<endpoint_id>/clusters/<cluster_id>/<attribute>`.
-//! This plugin subscribes to that topic tree, translates each event
-//! to canonical `iot.device.v1.EntityState`, and publishes on
+//! The plugin will translate each to canonical
+//! `iot.device.v1.EntityState` and publish on
 //! `device.matter.<node_id>-<endpoint_id>.<entity>.state`.
 //!
 //! All bus + log calls are capability-checked against the manifest's
@@ -32,7 +28,8 @@ struct Component;
 ///
 /// Topic shape from ADR-0014:
 /// `matter/nodes/<node_id>/endpoints/<endpoint_id>/clusters/<cluster_id>/<attribute>`
-/// → 5 wildcard segments after `matter/nodes/`.
+/// has six segments after `matter/nodes/`, one more than this filter, so it
+/// matches nothing yet. Fix it here and in the manifest with the translator.
 const FILTER: &str = "matter/nodes/+/+/+/+/+";
 
 impl Guest for Component {
@@ -63,7 +60,7 @@ impl Guest for Component {
     }
 
     fn on_mqtt_message(topic: String, payload: Payload) -> Result<(), PluginError> {
-        // Phase 2 scaffold: log only. Phase 3 will route to
+        // Scaffold: log only. The translator will route to
         // `translator::parse_topic + translator::cluster_event` and
         // emit one EntityState per recognised cluster type via
         // `state_publisher::publish_all`.
@@ -71,7 +68,7 @@ impl Guest for Component {
             log::Level::Debug,
             "matter-bridge",
             &format!(
-                "(phase-2 scaffold) mqtt {topic} ({} bytes) — translator lands phase 3",
+                "(scaffold) mqtt {topic} ({} bytes), not translated",
                 payload.len()
             ),
         );

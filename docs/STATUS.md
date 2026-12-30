@@ -44,4 +44,5 @@ A snapshot, not a source of truth: the code, the ADRs and the milestone plans wi
 ## Next
 
 1. Test with a real bulb: [runbook](runbooks/zigbee-sonoff.md).
-2. The external penetration test in M6, once control works on real hardware.
+2. WiZ bulbs, then Matter on a Raspberry Pi: [plan](MATTER-PLAN.md).
+3. The external penetration test in M6, once control works on real hardware.

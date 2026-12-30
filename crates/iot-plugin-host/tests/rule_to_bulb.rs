@@ -45,7 +45,8 @@ const BULB: &str = "Kitchen-Bulb";
 async fn start_mosquitto() -> (ContainerAsync<GenericImage>, u16) {
     let mosquitto = GenericImage::new("eclipse-mosquitto", "2.0.18")
         .with_exposed_port(ContainerPort::Tcp(1883))
-        .with_wait_for(WaitFor::message_on_stderr("mosquitto version"))
+        // Not "mosquitto version": it logs that before it opens the port.
+        .with_wait_for(WaitFor::message_on_stderr(" running"))
         .with_cmd(["mosquitto", "-c", "/m.conf"])
         .with_copy_to(
             "/m.conf",
