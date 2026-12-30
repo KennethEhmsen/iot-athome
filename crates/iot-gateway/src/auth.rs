@@ -1,7 +1,7 @@
 //! Bearer-token validation against an OIDC issuer.
 //!
-//! Config-gated: when [`OidcConfig`] is absent, the middleware is a no-op
-//! (dev-mode "trust the upstream"). When present, every request routed
+//! When the gateway runs with `allow_anonymous` there is no verifier and the
+//! middleware is a no-op. Otherwise every request routed
 //! through [`bearer_middleware`] must carry a valid RS256-signed JWT whose
 //! `iss` matches `issuer_url` and whose `aud` contains `audience`.
 //!
@@ -89,6 +89,7 @@ impl std::fmt::Debug for JwksCache {
 impl Verifier {
     #[must_use]
     pub fn new(cfg: OidcConfig) -> Self {
+        crate::crypto::install();
         Self {
             cfg,
             jwks: Arc::new(RwLock::new(JwksCache {
@@ -165,6 +166,8 @@ impl Verifier {
         let mut validation = Validation::new(Algorithm::RS256);
         validation.set_audience(std::slice::from_ref(&self.cfg.audience));
         validation.set_issuer(std::slice::from_ref(&self.cfg.issuer_url));
+        // Without this a token that has no `aud` or `iss` at all passes.
+        validation.set_required_spec_claims(&["exp", "aud", "iss"]);
         validation.leeway = 30;
 
         let data = decode::<Claims>(token, &key, &validation)

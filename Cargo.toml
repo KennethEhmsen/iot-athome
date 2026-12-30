@@ -144,6 +144,7 @@ sha2 = "0.10"
 nkeys = "0.4"
 
 # --- oidc / auth ---
+# No crypto backend feature: iot-gateway supplies one on `ring`.
 jsonwebtoken = { version = "10", default-features = false, features = ["use_pem"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 

@@ -39,7 +39,7 @@
       "lastName": "Admin",
       "emailVerified": true,
       "credentials": [
-        { "type": "password", "value": "DevPass!234", "temporary": false }
+        { "type": "password", "value": "${IOT_DEV_PASSWORD}", "temporary": false }
       ],
       "groups": ["Administrators"]
     },
@@ -47,8 +47,10 @@
       "username": "operator",
       "enabled": true,
       "email": "operator@iot.local",
+      "firstName": "Dev",
+      "lastName": "Operator",
       "credentials": [
-        { "type": "password", "value": "DevPass!234", "temporary": false }
+        { "type": "password", "value": "${IOT_DEV_PASSWORD}", "temporary": false }
       ],
       "groups": ["Operators"]
     },
@@ -56,8 +58,10 @@
       "username": "user",
       "enabled": true,
       "email": "user@iot.local",
+      "firstName": "Dev",
+      "lastName": "User",
       "credentials": [
-        { "type": "password", "value": "DevPass!234", "temporary": false }
+        { "type": "password", "value": "${IOT_DEV_PASSWORD}", "temporary": false }
       ],
       "groups": ["Household"]
     }
@@ -71,6 +75,7 @@
       "publicClient": true,
       "redirectUris": [
         "http://localhost:5173/*",
+        "http://127.0.0.1:5173/*",
         "http://localhost:8443/*",
         "https://localhost:8443/*",
         "https://panel.iot.local/*"
@@ -81,10 +86,22 @@
       "directAccessGrantsEnabled": false,
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://localhost:5173/*##https://panel.iot.local/*"
+        "post.logout.redirect.uris": "+"
       },
-      "defaultClientScopes": ["profile", "email", "roles"],
-      "optionalClientScopes": ["offline_access"]
+      "defaultClientScopes": ["basic", "profile", "email", "roles"],
+      "optionalClientScopes": ["offline_access"],
+      "protocolMappers": [
+        {
+          "name": "gateway-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "iot-gateway",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
     },
     {
       "clientId": "iot-gateway",
@@ -105,30 +122,6 @@
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "attributes": { "pkce.code.challenge.method": "S256" }
-    }
-  ],
-
-  "clientScopes": [
-    {
-      "name": "iot-scopes",
-      "description": "IoT-AtHome scopes exposed on all access tokens.",
-      "protocol": "openid-connect",
-      "attributes": { "include.in.token.scope": "true", "display.on.consent.screen": "true" },
-      "protocolMappers": [
-        {
-          "name": "realm-roles",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-usermodel-realm-role-mapper",
-          "config": {
-            "multivalued": "true",
-            "userinfo.token.claim": "true",
-            "id.token.claim": "true",
-            "access.token.claim": "true",
-            "claim.name": "realm_access.roles",
-            "jsonType.label": "String"
-          }
-        }
-      ]
     }
   ]
 }

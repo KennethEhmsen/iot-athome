@@ -7,7 +7,7 @@ The IoT-AtHome web panel and Command Central kiosk surface.
 - Vite 6 + React 18 + TypeScript 5
 - Tailwind CSS 3
 - `react-router-dom` for routing
-- `oidc-client-ts` for Keycloak OIDC (PKCE) — wired in W3
+- `oidc-client-ts` for Keycloak OIDC (PKCE) 
 - `vite-plugin-pwa` for service worker + offline cache (design §6)
 - Vitest + `@testing-library/react` for unit tests
 
@@ -29,12 +29,11 @@ The Electron / WPE kiosk shell lands in M3.5. The PWA already supports install-t
 
 ## Auth
 
-Dev Keycloak seeds three users (see `deploy/compose/keycloak/`):
+Nothing but the sign-in page shows until you sign in ([ADR-0017](../docs/adr/0017-panel-login.md)). Dev Keycloak seeds the users `admin`, `operator` and `user`; their password is `IOT_DEV_PASSWORD` in `tools/devcerts/generated/keycloak/keycloak.env`. All three can do the same today: the gateway checks who you are, not your role.
 
-| user | password | roles |
-|---|---|---|
-| `admin` | `DevPass!234` | iot-admin |
-| `operator` | `DevPass!234` | iot-operator |
-| `user` | `DevPass!234` | iot-user |
+| Variable | Value |
+|---|---|
+| `VITE_OIDC_AUTHORITY` | The issuer's URL. `.env.development` sets the dev Keycloak for `pnpm dev`; `pnpm build` needs it from you. |
+| `VITE_OIDC_CLIENT_ID` | Default `iot-panel` |
 
-The OIDC flow isn't connected to the UI yet — W3.
+To work without a login, set `VITE_OIDC_AUTHORITY` to an empty value and start the gateway with `IOT_ALLOW_ANONYMOUS=true`.

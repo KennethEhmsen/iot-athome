@@ -4,13 +4,14 @@
 //! `/healthz`. Forwards REST to the registry via gRPC; `/stream` bridges
 //! selected NATS subjects out to browser clients as JSON.
 //!
-//! OIDC bearer-token validation lands in W3b. In W3a the gateway trusts
-//! its upstream (iotctl over localhost, or Envoy once certs land).
+//! `/api/v1/*` and `/stream` need a login (OIDC bearer token, ADR-0017)
+//! unless the config says `allow_anonymous`.
 
 #![forbid(unsafe_code)]
 
 pub mod auth;
 pub mod commands;
+mod crypto;
 pub mod handlers;
 pub mod json;
 pub mod state;
@@ -20,7 +21,7 @@ pub mod tracing_mw;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result};
+use anyhow::{bail, Context as _, Result};
 use axum::middleware;
 use axum::routing::{get, post};
 use axum::Router;
@@ -47,11 +48,16 @@ pub struct Config {
     #[serde(default)]
     pub bus: Option<iot_bus::Config>,
 
-    /// Optional OIDC bearer-token verification. When absent the gateway
-    /// runs in dev mode (no auth). When present, every `/api/v1/*` and
-    /// `/stream` request must carry a valid RS256 JWT from `issuer_url`.
+    /// OIDC bearer-token verification: every `/api/v1/*` and `/stream`
+    /// request must carry a valid RS256 JWT from `issuer_url`. Required
+    /// unless `allow_anonymous` is set.
     #[serde(default)]
     pub oidc: Option<OidcConfig>,
+
+    /// Run without login when `oidc` is absent. Anyone who can reach the
+    /// gateway can then read and switch every device.
+    #[serde(default)]
+    pub allow_anonymous: bool,
 }
 
 impl Default for Config {
@@ -61,6 +67,7 @@ impl Default for Config {
             registry_url: default_registry_url(),
             bus: None,
             oidc: None,
+            allow_anonymous: false,
         }
     }
 }
@@ -73,8 +80,30 @@ fn default_registry_url() -> String {
     "http://127.0.0.1:50051".into()
 }
 
+/// The login check the config asks for. `None` only when the config says that
+/// anonymous access is fine.
+fn verifier(cfg: &Config) -> Result<Option<Verifier>> {
+    match &cfg.oidc {
+        Some(o) => {
+            info!(issuer = %o.issuer_url, aud = %o.audience, "login required");
+            Ok(Some(Verifier::new(o.clone())))
+        }
+        None if cfg.allow_anonymous => {
+            tracing::warn!("allow_anonymous is set: no login, anyone can control devices");
+            Ok(None)
+        }
+        None => bail!(
+            "no login configured: set oidc.issuer_url and oidc.audience \
+             (IOT_OIDC__ISSUER_URL, IOT_OIDC__AUDIENCE), or allow_anonymous = true \
+             (IOT_ALLOW_ANONYMOUS=true) to run without one"
+        ),
+    }
+}
+
 pub async fn run(cfg: Config) -> Result<()> {
     info!(listen = %cfg.listen, registry = %cfg.registry_url, "iot-gateway starting");
+
+    let verifier = verifier(&cfg)?;
 
     let channel = Endpoint::from_shared(cfg.registry_url.clone())
         .context("invalid registry URL")?
@@ -107,11 +136,6 @@ pub async fn run(cfg: Config) -> Result<()> {
         None
     };
 
-    let verifier = cfg.oidc.clone().map(|o| {
-        info!(issuer = %o.issuer_url, aud = %o.audience, "OIDC bearer verification enabled");
-        Verifier::new(o)
-    });
-
     // M5a W4.1: optional long-term history. Reads IOT_TIMESCALE_URL
     // exactly the same way the registry's bus_watcher does, so an
     // operator either gets history end-to-end (write side from the
@@ -142,8 +166,22 @@ pub async fn run(cfg: Config) -> Result<()> {
         history,
     };
 
+    let app = router(state);
+
+    let listener = TcpListener::bind(cfg.listen).await?;
+    info!("listening");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}
+
+/// Every route the gateway serves.
+pub fn router(state: state::AppState) -> Router {
     // REST routes under /api/v1 are gated by Bearer header. Middleware is
-    // a no-op when state.verifier is None (dev mode).
+    // a no-op when state.verifier is None (allow_anonymous).
     let rest = Router::new()
         .route("/api/v1/version", get(handlers::version))
         .route(
@@ -170,7 +208,7 @@ pub async fn run(cfg: Config) -> Result<()> {
             auth::bearer_middleware,
         ));
 
-    let app = Router::new()
+    Router::new()
         .route("/healthz", get(handlers::health))
         // RFC 9116 vulnerability-disclosure pointer (M6 W0 prep).
         // No auth, no CORS — security.txt is conventionally
@@ -192,14 +230,34 @@ pub async fn run(cfg: Config) -> Result<()> {
         // (or mints a fresh root) and scopes the handler in a
         // TraceContext so bus publishes from the handler inherit it.
         .layer(middleware::from_fn(traceparent_mw))
-        .with_state(state);
+        .with_state(state)
+}
 
-    let listener = TcpListener::bind(cfg.listen).await?;
-    info!("listening");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
-    Ok(())
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn no_login_config_is_refused_unless_anonymous_is_explicit() {
+        assert!(verifier(&Config::default()).is_err());
+
+        let anonymous = Config {
+            allow_anonymous: true,
+            ..Config::default()
+        };
+        assert!(verifier(&anonymous).unwrap().is_none());
+
+        // With both, the login wins.
+        let both = Config {
+            oidc: Some(OidcConfig {
+                issuer_url: "http://idp".into(),
+                audience: "iot-gateway".into(),
+                jwks_cache_secs: 300,
+            }),
+            ..anonymous
+        };
+        assert!(verifier(&both).unwrap().is_some());
+    }
 }

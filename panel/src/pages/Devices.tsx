@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { listDevices, type Device } from "../api/devices";
-import { openStream, parseSubject, type StreamClient, type StreamStatus } from "../api/stream";
+import { openStream, parseSubject, type StreamStatus } from "../api/stream";
 import { SwitchToggle } from "../components/SwitchToggle";
 import { Icon } from "../icons/Icon";
 import { deviceIcon, entityIcon } from "../icons/entityIcon";
@@ -33,7 +33,6 @@ export default function Devices() {
 
   useEffect(() => {
     let alive = true;
-    let client: StreamClient | undefined;
 
     const refresh = async () => {
       try {
@@ -70,19 +69,15 @@ export default function Devices() {
       }));
     };
 
-    (async () => {
-      const token = OIDC_ENABLED ? await getAccessToken() : null;
-      if (!alive) return;
-      client = openStream("device.>", token);
-      client.onStatus((s) => {
-        if (alive) setStatus(s);
-      });
-      client.onEvent(onEvent);
-    })();
+    const client = openStream("device.>", OIDC_ENABLED ? getAccessToken : undefined);
+    client.onStatus((s) => {
+      if (alive) setStatus(s);
+    });
+    client.onEvent(onEvent);
 
     return () => {
       alive = false;
-      client?.close();
+      client.close();
     };
   }, []);
 

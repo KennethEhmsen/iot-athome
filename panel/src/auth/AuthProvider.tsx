@@ -14,6 +14,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     currentUser()
       .then(setUser)
+      .catch(() => setUser(null))
       .finally(() => setLoading(false));
 
     const um = userManager;

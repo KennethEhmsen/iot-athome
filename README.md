@@ -65,7 +65,9 @@ bash tools/run-dev.sh               # stop with tools/stop-dev.sh
 pnpm -C panel install && pnpm -C panel dev
 ```
 
-Grafana is at <http://localhost:3001> (admin/admin), Keycloak at <http://localhost:8080>.
+Open <http://127.0.0.1:5173> and sign in as `user` with the `IOT_DEV_PASSWORD` from `tools/devcerts/generated/keycloak/keycloak.env`. Change it under <http://localhost:8080/realms/iotathome/account>.
+
+Grafana is at <http://localhost:3001> (admin/admin), Keycloak at <http://localhost:8080> (admin, `KC_BOOTSTRAP_ADMIN_PASSWORD` in the same file).
 
 NATS creds last 90 days. `run-dev.sh` renews the services' at every start and the plugin host renews the plugins' while it runs.
 
@@ -95,6 +97,7 @@ Every load-bearing choice is an ADR in [docs/adr/](docs/adr/):
 | [0014](docs/adr/0014-matter-integration-architecture.md) | Matter integration architecture |
 | [0015](docs/adr/0015-voice-pipeline-architecture.md) | Voice pipeline architecture |
 | [0016](docs/adr/0016-nats-service-credentials.md) | NATS credentials for services and plugins |
+| [0017](docs/adr/0017-panel-login.md) | Login for the panel and gateway |
 
 ## Milestones
 

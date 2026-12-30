@@ -4,6 +4,10 @@
 # Usage:
 #   bash tools/run-dev.sh     # starts services in background, writes var/*.log
 #
+# The gateway requires a login from the dev Keycloak (ADR-0017). To run
+# without one: IOT_ALLOW_ANONYMOUS=true bash tools/run-dev.sh, and start the
+# panel with an empty VITE_OIDC_AUTHORITY.
+#
 # Services can then be stopped with `bash tools/stop-dev.sh`.
 
 set -euo pipefail
@@ -37,6 +41,10 @@ start() {
 
 start iot-registry        "./target/release/iot-registry$EXE"        registry
 sleep 1
+if [[ "${IOT_ALLOW_ANONYMOUS:-}" != "true" ]]; then
+  export IOT_OIDC__ISSUER_URL="http://localhost:8080/realms/iotathome"
+  export IOT_OIDC__AUDIENCE="iot-gateway"
+fi
 start iot-gateway         "./target/release/iot-gateway$EXE"         gateway
 
 # Plugins (`iotctl plugin install --plugin-dir var/plugins …`) and rules
@@ -55,4 +63,6 @@ start iot-automation      "./target/release/iot-automation$EXE"      client auto
 echo
 echo "logs: var/iot-registry.log, var/iot-gateway.log, var/iot-plugin-host.log, var/iot-automation.log"
 echo "gateway http: http://127.0.0.1:8081/healthz"
+[[ "${IOT_ALLOW_ANONYMOUS:-}" == "true" ]] ||
+  echo "panel login: user 'user', password IOT_DEV_PASSWORD in $CERTS/keycloak/keycloak.env"
 echo "stop:  bash tools/stop-dev.sh"

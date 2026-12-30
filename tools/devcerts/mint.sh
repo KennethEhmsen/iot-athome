@@ -140,6 +140,26 @@ mint_component zigbee2mqtt    "zigbee2mqtt"         DNS:zigbee2mqtt         DNS:
 # Client cert used by `iotctl` and by the panel's device identity during dev.
 mint_component client         "dev-client"          DNS:dev-client          DNS:localhost
 
+# ---------- Keycloak passwords ----------
+#
+# One for Keycloak's own admin, one shared by the panel users the dev realm
+# seeds. Keycloak reads them only when it first creates the accounts, so an
+# existing file is kept.
+
+KC_ENV="${OUT}/keycloak/keycloak.env"
+if [[ ! -f "${KC_ENV}" ]]; then
+  log "Generating Keycloak passwords"
+  mkdir -p "${OUT}/keycloak"
+  # The prefix satisfies the realm's password policy.
+  {
+    echo "KC_BOOTSTRAP_ADMIN_PASSWORD=Iot1-$(openssl rand -hex 12)"
+    echo "IOT_DEV_PASSWORD=Iot1-$(openssl rand -hex 12)"
+  } > "${KC_ENV}"
+  chmod 600 "${KC_ENV}"
+else
+  log "  Keycloak passwords already exist at ${KC_ENV}"
+fi
+
 # ---------- NATS decentralized-auth trust root ----------
 #
 # Mints the operator + account keys the broker trusts, then one creds file
@@ -176,6 +196,7 @@ ${IOTCTL} nats mint-services --dir "${NATS_TRUST_DIR}"
 
 log "Done. Certs in ${OUT}/"
 log "Add '${OUT}/ca/ca.crt' to your OS trust store for a friction-free dev loop."
+log "Panel login: user 'user', password IOT_DEV_PASSWORD in ${KC_ENV}"
 log "NATS account seed: ${NATS_TRUST_DIR}/iot-account.nk"
 log "  → export IOT_NATS_ACCOUNT_SEED=${NATS_TRUST_DIR}/iot-account.nk"
 log "    before 'iotctl plugin install' to mint per-plugin user JWTs."
