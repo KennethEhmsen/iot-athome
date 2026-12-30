@@ -8,7 +8,7 @@
 - WiZ bulbs speak Matter over Wi-Fi. **They need no Thread and no radio stick.**
 - The WiZ motion sensor and remote [do not support Matter](https://faq.wizconnected.com/hc/en/7-wiz-v2/faq/531-do-all-wiz-devices-support-matter/). They talk straight to the bulbs. A Matter controller sees the bulb change, but not why.
 - WiZ bulbs also have a local UDP protocol. It works from Windows and says whether the sensor or a remote button caused a change.
-- So the recommended order is **WiZ over UDP first**, then Matter on a Raspberry Pi, then Thread when there is a Thread device to use it.
+- So the order is **WiZ over UDP first** (chosen 2026-12-30), then Matter on a Raspberry Pi, then Thread when there is a Thread device to use it.
 
 | | WiZ over UDP | Matter |
 |---|---|---|
@@ -26,7 +26,7 @@ One bulb should be controlled through one of the two, not both. Otherwise it sho
 |---|---|---|
 | WiZ bulbs, sensor, remote | Step A | At hand, models to be confirmed |
 | Windows PC | Step A | In use |
-| Raspberry Pi with a 64-bit OS, always on, preferably on a cable | Steps B to D | At hand, model to be confirmed. A Pi 3 or newer can run a 64-bit OS |
+| Raspberry Pi 4B with a 64-bit OS, always on, preferably on a cable | Steps B to E | At hand. It has the Bluetooth that new devices need for pairing |
 | Sonoff ZBDongle-E no. 1 | Zigbee | Ordered |
 | Sonoff ZBDongle-E no. 2 | Step E, or a spare for Zigbee | Ordered |
 
@@ -76,7 +76,7 @@ Runs on the PC, with no Raspberry Pi.
 - **Two brains on one lamp.** WiZ switches the light when it sees motion, and so does room light. Room light must read a change with `src: pir` as motion, not as someone touching the lamp. If A1 shows that WiZ cannot be told to leave the lamp alone, the room uses either WiZ's own automation or a Zigbee sensor.
 - **Presses can be missed.** The bulb reports the last source, so two presses in a row may look like one.
 
-A Zigbee or Matter motion sensor has none of these limits. If A1 goes badly, that is the better buy for room light.
+A Zigbee or Matter motion sensor has none of these limits. For room light a Zigbee mmWave sensor is the better buy: it also sees people who sit still, and it uses the Zigbee path that already exists. With one in the room, the WiZ sensor should be removed from that room in the WiZ app, so only one of them controls the light. Check that Zigbee2MQTT supports the exact model before buying.
 
 ## Step B — Matter server on the Raspberry Pi
 
@@ -137,6 +137,7 @@ The second ZBDongle-E can be the radio. Sonoff [lists OpenThread Border Router a
 - Speed 460800 and no hardware flow control, for example `spinel+hdlc+uart:///dev/serial/by-id/<stick>?uart-baudrate=460800`. Wrong flow control is the most common mistake in [user reports](https://community.home-assistant.io/t/modern-guide-to-thread-on-a-sonoff-zigbee-3-0-usb-dongle-plus-v2/921089). A few users there report a stick that stopped working later.
 - Keep the Zigbee firmware file, so the stick can be flashed back.
 - Give the Matter server the Thread network's credentials before pairing.
+- On the Pi 4B, use a USB 2 port (black). USB 3 disturbs 2.4 GHz.
 - Put the sticks on extension cables, apart from each other, and choose a Thread channel away from Zigbee's.
 
 A Thread border router already in the house, such as some Google, Apple or Amazon speakers, may make the stick unnecessary.
@@ -163,5 +164,4 @@ A Thread border router already in the house, such as some Google, Apple or Amazo
 ## Open questions
 
 1. Which models are the bulbs, sensor and remote? The label and the WiZ app show it. Only WiZ lights and plugs made after Q2 2021 support Matter.
-2. Which Raspberry Pi is it?
-3. Is there already a Thread border router in the house?
+2. Is there already a Thread border router in the house?

@@ -40,7 +40,8 @@ async fn start_mosquitto() -> (testcontainers::ContainerAsync<GenericImage>, Str
     let inline_conf = "listener 1883 0.0.0.0\nallow_anonymous true\n";
     let container = GenericImage::new("eclipse-mosquitto", "2.0.18")
         .with_exposed_port(ContainerPort::Tcp(1883))
-        .with_wait_for(WaitFor::message_on_stderr("mosquitto version"))
+        // Not "mosquitto version": it logs that before it opens the port.
+        .with_wait_for(WaitFor::message_on_stderr(" running"))
         .with_entrypoint("sh")
         .with_cmd(vec![
             "-c".to_string(),
