@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 pub mod auth;
+pub mod commands;
 pub mod handlers;
 pub mod json;
 pub mod state;
@@ -21,7 +22,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use axum::middleware;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use iot_proto::iot::registry::v1::registry_service_client::RegistryServiceClient;
 use serde::Deserialize;
@@ -152,6 +153,10 @@ pub async fn run(cfg: Config) -> Result<()> {
         .route(
             "/api/v1/devices/{id}",
             get(handlers::get_device).delete(handlers::delete_device),
+        )
+        .route(
+            "/api/v1/devices/{id}/commands",
+            post(commands::send_command),
         )
         // M5a W4.1: optional long-term history. Returns 503 with
         // code `history.disabled` when the host wasn't started with

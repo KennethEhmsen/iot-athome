@@ -162,8 +162,11 @@ async fn services_get_their_subjects_and_nothing_else() {
     publish(&automation, "cmd.zigbee2mqtt.bulb.switch", "on").await;
     assert_eq!(next(&mut commands, ARRIVES).await.unwrap().payload, "on");
 
-    // The gateway faces the network and must not switch anything.
+    // The gateway faces the network: on/off for Zigbee devices, no more.
     publish(&gateway, "cmd.zigbee2mqtt.bulb.switch", "off").await;
+    assert_eq!(next(&mut commands, ARRIVES).await.unwrap().payload, "off");
+    publish(&gateway, "cmd.zigbee2mqtt.front-door.lock", "unlock").await;
+    publish(&gateway, "cmd.other.bulb.switch", "off").await;
     assert!(next(&mut commands, STAYS_SILENT).await.is_none());
 
     // Voice subscribes to nothing; an empty list must not mean "all".

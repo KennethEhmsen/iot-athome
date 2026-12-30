@@ -17,6 +17,7 @@ describe("icons", () => {
     ["contact_open", undefined, "contact-sensor"],
     ["state", "open", "door-open"],
     ["state", "ON", null],
+    ["switch", true, "light"],
     ["battery", 80, "battery"],
     ["battery", 12, "battery-low"],
     ["battery_ok", 0, "battery-low"],

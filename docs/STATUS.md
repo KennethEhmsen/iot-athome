@@ -11,7 +11,7 @@ A snapshot, not a source of truth: the code, the ADRs and the milestone plans wi
 | Dev stack | NATS, Mosquitto and Envoy start and are tested. NATS did not start between M5a and December 2026 ([ADR-0016](adr/0016-nats-service-credentials.md)). |
 | Bus security | mTLS plus a 90-day JWT per service and per plugin, each limited to its own subjects. Creds are renewed automatically. |
 | Device state | A plugin publishes state, the registry registers the device, and the gateway streams it to the panel. The last known state survives a panel reload. |
-| Device control | On, off and toggle for Zigbee, from a rule or `iot-voice send` to `zigbee2mqtt/<name>/set`. **Tested with a simulated bulb, not yet with a real one.** |
+| Device control | On, off and toggle for Zigbee, from a rule, `iot-voice send` or the panel's switch (on/off) to `zigbee2mqtt/<name>/set`. **Tested with a simulated bulb, not yet with a real one.** |
 | Rules | YAML with CEL conditions, triggered by device state or voice intents. Read once at startup. |
 | Plugins | WASM components with per-manifest limits on bus, MQTT, HTTP and CPU. Restarted on crash, parked after repeated crashes. |
 | Voice | Text intents work. Microphone, Whisper and wake phrase are behind build features. |
@@ -30,7 +30,7 @@ A snapshot, not a source of truth: the code, the ADRs and the milestone plans wi
 
 ## Known gaps
 
-- The panel shows devices but has no button to control them.
+- Commands from the panel are in the gateway's log, but not in the audit log.
 - No dimming, colour or scenes.
 - The plugin host never creates the HTTP client that `net.http` needs, so `weather-poller` gets an error on every call.
 - `iot-automation` reads its rules only at startup.
@@ -41,5 +41,4 @@ A snapshot, not a source of truth: the code, the ADRs and the milestone plans wi
 ## Next
 
 1. Test with a real bulb: [runbook](runbooks/zigbee-sonoff.md).
-2. A button in the panel that publishes the same command.
-3. The external penetration test in M6, once control works on real hardware.
+2. The external penetration test in M6, once control works on real hardware.
