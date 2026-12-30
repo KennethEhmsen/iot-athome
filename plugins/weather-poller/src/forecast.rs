@@ -48,7 +48,7 @@ impl Location {
     pub fn url(&self, api_url: &str) -> String {
         let current: Vec<&str> = VALUES.iter().map(|(theirs, _)| *theirs).collect();
         format!(
-            "{api_url}?latitude={}&longitude={}&current={}&wind_speed_unit=ms&timeformat=unixtime",
+            "{api_url}?latitude={}&longitude={}&current={},is_day&wind_speed_unit=ms&timeformat=unixtime",
             self.latitude,
             self.longitude,
             current.join(","),
@@ -60,6 +60,8 @@ impl Location {
 pub struct Current {
     /// When the values apply, in Unix seconds.
     pub time: i64,
+    /// Whether the sun is up.
+    pub daylight: Option<bool>,
     /// `(entity, value)` for every value the answer had.
     pub values: Vec<(&'static str, f64)>,
 }
@@ -86,7 +88,14 @@ pub fn parse(body: &[u8]) -> Result<Current, String> {
     if values.is_empty() {
         return Err("no known values in `current`".to_owned());
     }
-    Ok(Current { time, values })
+    Ok(Current {
+        time,
+        daylight: rest
+            .get("is_day")
+            .and_then(serde_json::Value::as_f64)
+            .map(|v| v != 0.0),
+        values,
+    })
 }
 
 /// Open-Meteo explains a refused request in `reason`.
@@ -111,11 +120,13 @@ mod tests {
         let body = br#"{"latitude":55.68,"longitude":12.57,"utc_offset_seconds":0,
             "current_units":{"time":"unixtime","temperature_2m":"C"},
             "current":{"time":1798624800,"interval":900,"temperature_2m":-1.5,
-              "relative_humidity_2m":87,"pressure_msl":1012.3,"wind_speed_10m":null}}"#;
+              "relative_humidity_2m":87,"pressure_msl":1012.3,"wind_speed_10m":null,
+              "is_day":1}}"#;
         assert_eq!(
             parse(body).unwrap(),
             Current {
                 time: 1_798_624_800,
+                daylight: Some(true),
                 values: vec![
                     ("temperature", -1.5),
                     ("humidity", 87.0),

@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 
 const FORECAST: &str = r#"{"current":{"time":1798624800,"interval":900,"temperature_2m":-1.5,
 "relative_humidity_2m":87,"pressure_msl":1012.3,"wind_speed_10m":6.2,"precipitation":0.0,
-"cloud_cover":100}}"#;
+"cloud_cover":100,"is_day":1}}"#;
 
 /// Answers 500 once and then with [`FORECAST`]. Sends every request line on.
 async fn spawn_fake_open_meteo() -> (String, mpsc::UnboundedReceiver<String>) {
@@ -99,26 +99,24 @@ async fn weather_reaches_the_bus_and_survives_a_failed_poll() {
 
     let got = tokio::time::timeout(Duration::from_secs(40), async {
         let mut got = BTreeMap::new();
-        while got.len() < 6 {
+        while got.len() < 7 {
             let msg = states.next().await.unwrap();
             let state = EntityState::decode(msg.payload.as_ref()).unwrap();
             assert_eq!(state.at.unwrap().seconds, 1_798_624_800);
-            let Some(prost_types::value::Kind::NumberValue(v)) = state.value.unwrap().kind else {
-                panic!("{} is not a number", msg.subject);
-            };
-            got.insert(msg.subject.to_string(), v);
+            got.insert(msg.subject.to_string(), state.value.unwrap());
         }
         got
     })
     .await
     .expect("weather on the bus");
     let want = [
-        ("cloud_cover", 100.0),
-        ("humidity", 87.0),
-        ("precipitation", 0.0),
-        ("pressure", 1012.3),
-        ("temperature", -1.5),
-        ("wind_speed", 6.2),
+        ("cloud_cover", prost_types::Value::from(100.0)),
+        ("daylight", true.into()),
+        ("humidity", 87.0.into()),
+        ("precipitation", 0.0.into()),
+        ("pressure", 1012.3.into()),
+        ("temperature", (-1.5).into()),
+        ("wind_speed", 6.2.into()),
     ]
     .map(|(entity, v)| (format!("device.weather.home.{entity}.state"), v));
     assert_eq!(got, BTreeMap::from(want));

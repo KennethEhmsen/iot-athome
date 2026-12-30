@@ -10,6 +10,7 @@ Publishes the current weather for one location from [Open-Meteo](https://open-me
 | `device.weather.<name>.wind_speed.state` | m/s |
 | `device.weather.<name>.precipitation.state` | mm in the last 15 minutes |
 | `device.weather.<name>.cloud_cover.state` | % |
+| `device.weather.<name>.daylight.state` | `true` while the sun is up |
 
 `at` is the time the values apply to, not the time they were fetched.
 
@@ -45,7 +46,7 @@ cp plugins/weather-poller/target/wasm32-wasip2/release/weather_poller.wasm \
    --plugin-dir var/plugins --allow-unsigned --force
 ```
 
-`var/iot-plugin-host.log` shows `published 6 values` when it works. Otherwise it shows a warning with one of these codes, and the plugin tries again at the next tick:
+`var/iot-plugin-host.log` shows `published 7 values` when it works. Otherwise it shows a warning with one of these codes, and the plugin tries again at the next tick:
 
 | Code | Meaning |
 |---|---|
@@ -55,6 +56,10 @@ cp plugins/weather-poller/target/wasm32-wasip2/release/weather_poller.wasm \
 | `weather.bad_response` | The answer wasn't weather. |
 
 Tests: `cargo test --target x86_64-unknown-linux-gnu` here (use your own host's target), and `cargo test -p iot-plugin-host --test weather` for the whole path.
+
+## Control lights with it
+
+[`overcast-lamp-on.yaml`](../../examples/rules/overcast-lamp-on.yaml) and [`overcast-lamp-off.yaml`](../../examples/rules/overcast-lamp-off.yaml) turn a lamp on while it is overcast. See [the rules guide](../../examples/rules/README.md#combining-values).
 
 ## Terms
 

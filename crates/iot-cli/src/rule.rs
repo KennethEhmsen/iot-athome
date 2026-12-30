@@ -11,10 +11,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context as _, Result};
+use chrono::Timelike as _;
 use clap::Subcommand;
 
-use iot_automation::expr;
-use iot_automation::rule::{RawAction, Rule};
+use iot_automation::expr::{self, LocalTime, Vars};
+use iot_automation::rule::{Fire, RawAction, Rule};
 use iot_automation::template::interpolate;
 
 /// Default rules directory. Kept in sync with the automation engine's
@@ -59,6 +60,13 @@ pub enum RuleCmd {
         /// (`--payload '{"value":25}'`) or `@path/to/file.json`.
         #[arg(long, default_value = "{}")]
         payload: String,
+        /// Last known payload of each input, by name:
+        /// `--inputs '{"daylight":{"value":true}}'`, or `@file.json`.
+        #[arg(long, default_value = "{}")]
+        inputs: String,
+        /// Time of day for `now`, as HH:MM. Defaults to the current time.
+        #[arg(long, value_parser = parse_time)]
+        time: Option<LocalTime>,
     },
 }
 
@@ -75,7 +83,9 @@ pub fn run(cmd: &RuleCmd) -> Result<()> {
             rule,
             subject,
             payload,
-        } => test(rule, subject.as_deref(), payload),
+            inputs,
+            time,
+        } => test(rule, subject.as_deref(), payload, inputs, *time),
     }
 }
 
@@ -153,6 +163,9 @@ fn list(rules_dir: &Path) -> Result<()> {
         for t in &r.triggers {
             println!("    trigger: {t}");
         }
+        for (name, subject) in &r.inputs {
+            println!("    input {name}: {subject}");
+        }
     }
     Ok(())
 }
@@ -180,7 +193,21 @@ fn delete(id: &str, rules_dir: &Path) -> Result<()> {
 
 // ------------------------------------------------------------- test
 
-fn test(rule_path: &Path, subject_override: Option<&str>, payload: &str) -> Result<()> {
+fn parse_time(arg: &str) -> Result<LocalTime, String> {
+    let time = chrono::NaiveTime::parse_from_str(arg, "%H:%M").map_err(|e| e.to_string())?;
+    Ok(LocalTime {
+        hour: time.hour(),
+        minute: time.minute(),
+    })
+}
+
+fn test(
+    rule_path: &Path,
+    subject_override: Option<&str>,
+    payload: &str,
+    inputs: &str,
+    time: Option<LocalTime>,
+) -> Result<()> {
     let rule = Rule::from_file(rule_path)
         .with_context(|| format!("compile rule {}", rule_path.display()))?;
     let subject = subject_override
@@ -197,13 +224,37 @@ fn test(rule_path: &Path, subject_override: Option<&str>, payload: &str) -> Resu
     }
 
     let payload_json = read_payload(payload)?;
+    let vars = Vars {
+        payload: payload_json.clone(),
+        inputs: serde_json::from_value(read_payload(inputs)?)
+            .context("--inputs must be a JSON object")?,
+        now: time.unwrap_or_else(LocalTime::now),
+    };
+    if let Some(missing) = rule
+        .inputs
+        .keys()
+        .find(|k| vars.inputs.get(k.as_str()).is_none())
+    {
+        bail!("the rule needs a value for input `{missing}`; pass it with --inputs");
+    }
     println!("rule    {}", rule.id);
     println!("subject {subject}");
     println!("payload {payload_json}");
+    if !rule.inputs.is_empty() {
+        println!("inputs  {}", serde_json::to_string(&vars.inputs)?);
+    }
+    println!("time    {:02}:{:02}", vars.now.hour, vars.now.minute);
 
-    match expr::eval_bool(&rule.when, &payload_json) {
+    match expr::eval_bool(&rule.when, &vars) {
         Ok(true) => {
-            println!("when    → true; rule would fire:");
+            println!(
+                "when    → true; rule would fire{}:",
+                if rule.fire == Fire::BecomesTrue {
+                    " (once, until it has been false)"
+                } else {
+                    ""
+                }
+            );
             for action in &rule.actions {
                 match action {
                     RawAction::Publish {
